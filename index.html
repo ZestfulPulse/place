@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<base href="/">
+<title>블로거 추천 핀 지도</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif;
+    background: #0f0f0f;
+    color: #f0ede8;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+
+  .page-title {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+    color: #f0ede8;
+    margin-bottom: 4px;
+  }
+
+  .page-title span { color: #e8734a; }
+
+  .page-sub {
+    font-size: 12px;
+    color: #888;
+    margin-bottom: 32px;
+  }
+
+  .cards {
+    display: flex;
+    gap: 20px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .card {
+    display: block;
+    text-decoration: none;
+    width: 220px;
+    background: #1a1a1a;
+    border: 1px solid #2a2a2a;
+    border-radius: 12px;
+    padding: 28px 20px;
+    text-align: center;
+    transition: border-color 0.15s, transform 0.15s, background 0.15s;
+  }
+
+  .card:hover {
+    border-color: #e8734a;
+    background: #241a15;
+    transform: translateY(-2px);
+  }
+
+  .card .city {
+    font-size: 20px;
+    font-weight: 700;
+    color: #f0ede8;
+    margin-bottom: 6px;
+  }
+
+  .card .city-en {
+    font-size: 11px;
+    color: #666;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    margin-bottom: 18px;
+  }
+
+  .card .pin-count {
+    font-size: 26px;
+    font-weight: 700;
+    color: #e8734a;
+  }
+
+  .card .pin-label {
+    font-size: 11px;
+    color: #888;
+    margin-top: 2px;
+  }
+
+  footer {
+    margin-top: 36px;
+    font-size: 11px;
+    color: #555;
+  }
+</style>
+</head>
+<body>
+  <div class="page-title"><span>블로거</span> 추천 핀 지도</div>
+  <div class="page-sub">도시를 선택하세요</div>
+
+  <div class="cards">
+    <a class="card" href="/osaka_final.html">
+      <div class="city">오사카</div>
+      <div class="city-en">Osaka</div>
+      <div class="pin-count">79</div>
+      <div class="pin-label">개 핀</div>
+    </a>
+    <a class="card" href="/kyoto_final.html">
+      <div class="city">교토</div>
+      <div class="city-en">Kyoto</div>
+      <div class="pin-count">78</div>
+      <div class="pin-label">개 핀</div>
+    </a>
+    <a class="card" href="/busan_final.html">
+      <div class="city">부산</div>
+      <div class="city-en">Busan</div>
+      <div class="pin-count">38</div>
+      <div class="pin-label">개 핀</div>
+    </a>
+  </div>
+
+  <footer>osaka-blogger-discovery</footer>
+</body>
+</html>

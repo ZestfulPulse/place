@@ -1,0 +1,2761 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>오사카 블로거 추천 핀 지도</title>
+<script async src="https://maps.googleapis.com/maps/api/js?key=AIzaSyB-_-bKEqe3CpqvyDWrhdXYfoEvpY7TVsM&libraries=marker&callback=initMap"></script>
+<!-- Firebase SDK (2026-07-05 추가: 로그인 동기화 Phase 1) -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-app.js";
+  import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged }
+    from "https://www.gstatic.com/firebasejs/10.13.0/firebase-auth.js";
+  import { getFirestore, collection, doc, setDoc, getDocs, deleteDoc, serverTimestamp }
+    from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
+
+  // ===== Firebase 설정 (2026-07-05 실제 프로젝트 값 반영: travel-pinmap) =====
+  const firebaseConfig = {
+    apiKey: "AIzaSyAMomwN8AC4YA9B4U98W1KKBGKsmap3yFE",
+    authDomain: "travel-pinmap.firebaseapp.com",
+    projectId: "travel-pinmap",
+    storageBucket: "travel-pinmap.firebasestorage.app",
+    messagingSenderId: "98787196355",
+    appId: "1:98787196355:web:388309a7ec349bee005176",
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+  const provider = new GoogleAuthProvider();
+
+  // 전역(window)에 노출 - 아래쪽 일반 <script> 블록(모듈 아님)에서 호출하기 위함
+  window.__FB__ = {
+    auth, db, provider,
+    signInWithPopup: () => signInWithPopup(auth, provider),
+    signOut: () => signOut(auth),
+    onAuthStateChanged: (cb) => onAuthStateChanged(auth, cb),
+    collection, doc, setDoc, getDocs, deleteDoc, serverTimestamp,
+  };
+  // Firebase는 네트워크로 비동기 로드되므로, 아래쪽 일반 스크립트가 먼저 실행될 수 있음.
+  // 이벤트로 로드 완료를 알려서 경쟁 상태(race condition) 방지.
+  window.dispatchEvent(new Event('firebase-ready'));
+</script>
+<style>
+  /* 색상 토큰 — 밝은 테마 (2026-07-11 적용) */
+  :root {
+    --bg-primary: #ffffff;
+    --bg-panel: #f8f9fa;
+    --bg-panel-alt: #f1f3f5;
+    --text-primary: #1a1a2e;
+    --text-secondary: #64748b;
+    --text-tertiary: #94a3b8;
+    --accent-landmark: #2563eb;
+    --accent-popular: #f59e0b;
+    --accent-individual: #64748b;
+    --accent-hover: #1d4ed8;
+    --accent-alpha: rgba(37, 99, 235, 0.15);
+    --success: #16a34a;
+    --border: #e2e8f0;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  header {
+    padding: 10px 16px;
+    background: var(--bg-primary);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 1000;
+    flex-shrink: 0;
+  }
+
+  .header-top {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  .logo {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+    color: var(--text-primary);
+  }
+
+  .logo span { color: var(--accent-landmark); }
+
+  .stats {
+    display: flex;
+    gap: 14px;
+    font-size: 11px;
+    color: var(--text-tertiary);
+  }
+
+  .stats b { color: var(--text-primary); }
+  .stats .landmark { color: var(--accent-landmark); }
+  .stats .popular { color: var(--accent-popular); }
+
+  .filters {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .filter-label {
+    font-size: 10px;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-right: 4px;
+  }
+
+  .filter-btn {
+    padding: 4px 10px;
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-tertiary);
+    font-size: 11px;
+    cursor: pointer;
+    transition: all 0.15s;
+    font-family: inherit;
+    white-space: nowrap;
+  }
+
+  .filter-btn.active {
+    background: var(--accent-landmark);
+    border-color: var(--accent-landmark);
+    color: #fff;
+  }
+
+  .filter-btn:hover:not(.active) {
+    border-color: var(--border);
+    color: var(--text-primary);
+  }
+
+  .filter-divider {
+    width: 1px;
+    height: 20px;
+    background: var(--bg-panel-alt);
+    margin: 0 4px;
+  }
+
+  #map {
+    flex: 1;
+    background: var(--bg-panel);
+    min-width: 0;
+    min-height: 0;
+  }
+
+  /* ===== 좌우 분할 레이아웃 (1단계 뼈대) ===== */
+  .workspace {
+    flex: 1;
+    display: flex;
+    flex-direction: row;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .side-panel {
+    /* 데스크톱: 20% 폭, 단 최소 280px 보장 */
+    width: 20%;
+    min-width: 280px;
+    max-width: 50%;
+    background: var(--bg-panel-alt);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    flex-shrink: 0;
+  }
+
+  /* 드래그 분할선 */
+  .resizer {
+    width: 5px;
+    background: var(--bg-panel-alt);
+    cursor: col-resize;
+    flex-shrink: 0;
+    transition: background 0.15s;
+    position: relative;
+  }
+
+  .resizer:hover,
+  .resizer.dragging {
+    background: var(--accent-landmark);
+  }
+
+  /* 분할선 잡기 편하게 히트박스 확장 */
+  .resizer::before {
+    content: '';
+    position: absolute;
+    left: -4px;
+    right: -4px;
+    top: 0;
+    bottom: 0;
+  }
+
+  /* 좌측 패널 placeholder (2단계에서 내용 채움) */
+  .panel-placeholder {
+    padding: 16px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 1.6;
+  }
+
+  /* ===== 2단계: 좌측 패널 3섹션 UI ===== */
+
+  /* 섹션 1 — 모드 탭 */
+  .mode-tabs {
+    display: flex;
+    gap: 6px;
+    padding: 14px 14px 10px;
+    flex-shrink: 0;
+  }
+
+  .mode-tab {
+    flex: 1;
+    padding: 9px 8px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text-tertiary);
+    font-size: 12.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    text-align: center;
+    transition: all 0.15s;
+  }
+
+  .mode-tab:hover {
+    border-color: var(--border);
+    color: var(--text-tertiary);
+  }
+
+  .mode-tab.active {
+    background: var(--accent-landmark);
+    border-color: var(--accent-landmark);
+    color: #fff;
+  }
+
+  /* 섹션 구분선 */
+  .panel-divider {
+    height: 1px;
+    background: var(--bg-panel-alt);
+    margin: 0 14px;
+    flex-shrink: 0;
+  }
+
+  /* 섹션 2 — 모드별 본문 */
+  .mode-body {
+    padding: 14px;
+    flex-shrink: 0;
+  }
+
+  .mode-body.hidden {
+    display: none;
+  }
+
+  .free-mode-hint {
+    font-size: 12.5px;
+    color: var(--text-tertiary);
+    line-height: 1.7;
+    background: var(--bg-panel);
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    padding: 12px;
+  }
+
+  .field-group {
+    margin-bottom: 14px;
+  }
+
+  .field-group:last-child {
+    margin-bottom: 0;
+  }
+
+  .field-label {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    font-weight: 600;
+    margin-bottom: 7px;
+    letter-spacing: 0.2px;
+  }
+
+  .field-btn {
+    width: 100%;
+    padding: 9px 10px;
+    background: var(--bg-panel);
+    border: 1.5px solid var(--accent-landmark);
+    border-radius: 7px;
+    color: var(--text-primary);
+    font-size: 12.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.15s;
+    box-shadow: 0 0 0 rgba(37, 99, 235, 0.4);
+  }
+
+  .field-btn:hover {
+    border-color: var(--accent-hover);
+    background: var(--bg-panel-alt);
+    box-shadow: 0 0 8px rgba(37, 99, 235, 0.3);
+  }
+
+  .field-btn.selected {
+    border-color: var(--accent-landmark);
+    color: var(--text-primary);
+    background: var(--bg-panel-alt);
+  }
+
+  .field-btn .field-btn-icon {
+    color: var(--accent-landmark);
+    margin-right: 4px;
+  }
+
+  .option-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .option-chip {
+    padding: 8px 6px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    color: var(--text-tertiary);
+    font-size: 12px;
+    font-family: inherit;
+    cursor: pointer;
+    text-align: center;
+    transition: all 0.15s;
+  }
+
+  .option-chip:hover {
+    border-color: var(--border);
+    color: var(--text-tertiary);
+  }
+
+  .option-chip.selected {
+    background: var(--accent-landmark);
+    border-color: var(--accent-landmark);
+    color: #fff;
+    font-weight: 600;
+  }
+
+  .option-row {
+    display: flex;
+    gap: 6px;
+  }
+
+  .option-row .option-chip {
+    flex: 1;
+  }
+
+  /* AI 세부 옵션 접이식 (2026-07-11: 동선 리스트 공간 확보 — 기본 접힘) */
+  .ai-options {
+    margin-bottom: 4px;
+  }
+  .ai-options > summary {
+    list-style: none;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    padding: 8px 10px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    user-select: none;
+  }
+  .ai-options > summary::-webkit-details-marker { display: none; }
+  .ai-options > summary:hover { border-color: var(--accent-landmark); color: var(--text-primary); }
+  .ai-options-arrow { font-size: 10px; transition: transform 0.15s; }
+  .ai-options[open] > summary { margin-bottom: 10px; }
+  .ai-options[open] .ai-options-arrow { transform: rotate(180deg); }
+
+  .generate-btn {
+    width: 100%;
+    padding: 11px;
+    margin-top: 14px;
+    background: var(--accent-landmark);
+    border: none;
+    border-radius: 8px;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+
+  .generate-btn:hover {
+    background: var(--accent-hover);
+  }
+
+  .generate-btn:disabled {
+    background: var(--bg-panel-alt);
+    color: var(--text-secondary);
+    cursor: not-allowed;
+  }
+
+  /* 섹션 3 — 동선 리스트 */
+  .route-section {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 14px;
+  }
+
+  .route-section-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+    flex-shrink: 0;
+  }
+
+  .route-section-title {
+    font-size: 12px;
+    color: var(--text-tertiary);
+    font-weight: 600;
+  }
+
+  .route-clear-btn {
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+    font-family: inherit;
+    text-decoration: underline;
+  }
+
+  .route-clear-btn:hover {
+    color: var(--accent-landmark);
+  }
+
+  .route-list {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 200px;
+  }
+
+  .route-empty {
+    color: var(--text-secondary);
+    font-size: 12px;
+    text-align: center;
+    padding: 24px 8px;
+    line-height: 1.6;
+  }
+
+  .route-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 10px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    transition: border-color 0.15s, opacity 0.15s, transform 0.15s;
+  }
+
+  .route-card-drag-handle {
+    color: var(--text-secondary);
+    font-size: 14px;
+    cursor: grab;
+    flex-shrink: 0;
+    padding: 0 2px;
+    line-height: 1;
+    user-select: none;
+  }
+
+  .route-card-drag-handle:active {
+    cursor: grabbing;
+  }
+
+  .route-card.dragging {
+    opacity: 0.4;
+    border-color: var(--accent-landmark);
+  }
+
+  .route-card.drag-over {
+    border-color: var(--accent-landmark);
+    border-style: dashed;
+    transform: scale(1.02);
+  }
+
+  .route-card-num {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--accent-landmark);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .route-card-info {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .route-card-name {
+    font-size: 12.5px;
+    color: var(--text-primary);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .route-card-meta {
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+    margin-top: 1px;
+  }
+
+  .route-card-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .route-card-btn {
+    width: 20px;
+    height: 16px;
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 10px;
+    line-height: 1;
+    padding: 0;
+  }
+
+  .route-card-btn:hover {
+    color: var(--accent-landmark);
+  }
+
+  .route-card-remove {
+    width: 20px;
+    height: 20px;
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+
+  .route-card-remove:hover {
+    color: var(--accent-landmark);
+  }
+
+  .route-summary {
+    flex-shrink: 0;
+    padding: 10px 0 4px;
+    font-size: 11.5px;
+    color: var(--text-tertiary);
+    border-top: 1px solid var(--border);
+    margin-top: 8px;
+  }
+
+  .route-summary b {
+    color: var(--accent-popular);
+  }
+
+  .route-action-btn {
+    width: 100%;
+    padding: 10px;
+    margin-top: 8px;
+    background: transparent;
+    border: 1px solid var(--accent-landmark);
+    border-radius: 8px;
+    color: var(--accent-landmark);
+    font-size: 12.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .route-action-btn:hover {
+    background: var(--accent-landmark);
+    color: #fff;
+  }
+
+  .route-action-btn:disabled {
+    border-color: var(--border);
+    color: var(--text-secondary);
+    cursor: not-allowed;
+    background: transparent;
+  }
+
+  /* ===== 3단계: 팝업 "동선에 추가" 버튼 ===== */
+  .popup-gmaps-link {
+    display: block;
+    margin-top: 6px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--accent-landmark);
+    text-decoration: none;
+    padding: 6px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .popup-gmaps-link:hover {
+    border-color: var(--accent-landmark);
+    background: var(--accent-alpha);
+  }
+  .route-card-gmaps {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+    font-size: 12px;
+    line-height: 1;
+    padding: 2px 3px;
+    opacity: 0.6;
+    flex-shrink: 0;
+  }
+  .route-card-gmaps:hover { opacity: 1; }
+
+  .popup-add-btn {
+    width: 100%;
+    margin-top: 8px;
+    padding: 7px 10px;
+    background: transparent;
+    border: 1px solid var(--accent-landmark);
+    border-radius: 6px;
+    color: var(--accent-landmark);
+    font-size: 11.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .popup-add-btn:hover {
+    background: var(--accent-landmark);
+    color: #fff;
+  }
+
+  .popup-add-btn.added {
+    background: var(--bg-panel-alt);
+    border-color: var(--border);
+    color: var(--text-tertiary);
+    cursor: default;
+  }
+
+  .popup-add-btn.added:hover {
+    background: var(--bg-panel-alt);
+    color: var(--text-tertiary);
+  }
+
+  /* ===== 4단계: 출발지 선택 모드 + AI 추천 ===== */
+  #map.picking-origin {
+    cursor: crosshair;
+  }
+
+  .field-btn.picking {
+    border-color: var(--accent-popular);
+    color: var(--accent-popular);
+    animation: origin-pulse 1s ease-in-out infinite;
+  }
+
+  @keyframes origin-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.6; }
+  }
+
+  .field-btn.origin-set {
+    border-color: var(--success);
+    color: var(--success);
+  }
+
+  /* ===== 반응형: 좁은 화면(<768px)은 상하 분할(바텀시트) ===== */
+  @media (max-width: 767px) {
+    .workspace {
+      flex-direction: column;
+      position: relative;
+    }
+
+    #map {
+      flex: 1;
+      min-height: 0;
+    }
+
+    /* 좌측 패널 → 하단 바텀시트로 변신 */
+    .side-panel {
+      width: 100%;
+      min-width: 0;
+      max-width: none;
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      /* 기본: 손잡이만 보이게 접힘 */
+      height: 45vh;
+      max-height: 45vh;
+      transform: translateY(calc(100% - 44px));
+      transition: transform 0.25s ease;
+      border-right: none;
+      border-top: 1px solid var(--border);
+      border-radius: 12px 12px 0 0;
+      box-shadow: 0 -4px 20px rgba(0,0,0,0.5);
+      z-index: 1200;
+    }
+
+    .side-panel.expanded {
+      transform: translateY(0);
+    }
+
+    /* 바텀시트 손잡이 */
+    .sheet-handle {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 44px;
+      flex-shrink: 0;
+      cursor: pointer;
+      gap: 8px;
+      color: var(--text-tertiary);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .sheet-handle::before {
+      content: '';
+      width: 36px;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--bg-panel-alt);
+      position: absolute;
+      top: 8px;
+    }
+
+    /* 모바일에선 드래그 리사이저 숨김 */
+    .resizer {
+      display: none;
+    }
+  }
+
+  /* 데스크톱에선 바텀시트 손잡이 숨김 */
+  @media (min-width: 768px) {
+    .sheet-handle {
+      display: none;
+    }
+  }
+
+  /* Google Maps InfoWindow 다크 테마 — .gm-style-iw-* 는 Google이 공식 문서화하지 않은 내부 클래스명이라
+     Maps JS API 버전이 올라가면 깨질 수 있음. 실제 브라우저에서 렌더링 확인 필요. */
+  .gm-style .gm-style-iw-c {
+    background: var(--bg-panel-alt) !important;
+    border: 1px solid var(--border) !important;
+    border-radius: 8px !important;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.6) !important;
+    padding: 0 !important;
+  }
+
+  .gm-style .gm-style-iw-d {
+    background: transparent !important;
+    color: var(--text-primary) !important;
+    margin: 14px 16px;
+    min-width: 220px;
+    max-width: 300px;
+    overflow: auto !important;
+  }
+
+  .gm-style .gm-style-iw-t::after {
+    background: var(--bg-panel-alt) !important;
+    box-shadow: -2px 2px 2px 0 rgba(0,0,0,0.3) !important;
+  }
+
+  /* 닫기(X) 버튼 — 밝은 배경에선 기본(어두운) 아이콘이 잘 보이므로 반전 제거 */
+  .gm-style-iw button.gm-ui-hover-effect {
+    opacity: 0.7;
+  }
+
+  .popup-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 6px;
+    padding-right: 30px; /* Google 닫기(X) 버튼 자리 확보 → 썸네일이 X 왼쪽에 위치(겹침 방지) */
+  }
+  .popup-header-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .popup-thumb {
+    width: 84px;
+    height: 84px;
+    flex-shrink: 0;
+    object-fit: cover;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-panel-alt);
+  }
+
+  .popup-tier {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    padding: 2px 6px;
+    border-radius: 3px;
+  }
+
+  .popup-tier.landmark { background: var(--accent-landmark); color: #fff; }
+  .popup-tier.popular { background: var(--bg-panel-alt); color: #b45309; }
+  .popup-tier.individual { background: var(--bg-panel-alt); color: var(--text-secondary); }
+
+  .popup-category {
+    font-size: 10px;
+    color: var(--text-tertiary);
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+  }
+
+  .popup-name {
+    font-size: 15px;
+    font-weight: 700;
+    margin-bottom: 6px;
+    line-height: 1.3;
+  }
+
+  .popup-description {
+    font-size: 12.5px;
+    color: var(--text-primary);
+    line-height: 1.55;
+    margin: 8px 0 10px;
+    padding: 8px 10px;
+    background: rgba(37, 99, 235, 0.08);
+    border-left: 2px solid var(--accent-landmark);
+    border-radius: 0 4px 4px 0;
+  }
+
+  .popup-recommend {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    margin-bottom: 8px;
+  }
+
+  .popup-recommend b { color: var(--accent-landmark); }
+
+  .popup-context {
+    font-size: 12px;
+    color: var(--text-tertiary);
+    line-height: 1.5;
+    margin-bottom: 10px;
+    border-left: 2px solid var(--border);
+    padding-left: 8px;
+  }
+
+  .popup-sources {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 8px;
+  }
+
+  .popup-source-link {
+    font-size: 10px;
+    color: var(--accent-landmark);
+    text-decoration: none;
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+  }
+
+  .popup-source-link:hover {
+    color: var(--accent-hover);
+    border-color: var(--border);
+  }
+
+  .pin-count-badge {
+    position: fixed;
+    bottom: 16px;
+    right: 16px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 11px;
+    color: var(--text-tertiary);
+    z-index: 999;
+  }
+
+  .pin-count-badge b { color: var(--accent-landmark); }
+
+  /* ===== 2026-07-05: 로그인 위젯 ===== */
+  .auth-widget {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .auth-login-btn {
+    padding: 7px 14px;
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    color: var(--text-tertiary);
+    font-size: 12px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .auth-login-btn:hover {
+    border-color: var(--accent-landmark);
+    color: var(--text-primary);
+  }
+
+  .auth-user {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-tertiary);
+  }
+
+  .auth-user.hidden {
+    display: none;
+  }
+
+  .auth-logout-btn {
+    padding: 4px 10px;
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text-tertiary);
+    font-size: 11px;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .auth-logout-btn:hover {
+    border-color: var(--accent-landmark);
+    color: var(--accent-landmark);
+  }
+
+  /* ===== 2026-07-05: 동선 저장/불러오기 ===== */
+  .sync-section.hidden,
+  .sync-hint.hidden {
+    display: none;
+  }
+
+  .sync-hint {
+    margin-top: 10px;
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+    text-align: center;
+  }
+
+  .saved-routes-title {
+    margin-top: 10px;
+    margin-bottom: 6px;
+    font-size: 11px;
+    color: var(--text-tertiary);
+    font-weight: 600;
+  }
+
+  .saved-routes-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 160px;
+    overflow-y: auto;
+  }
+
+  .saved-routes-empty {
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    text-align: center;
+    padding: 10px 4px;
+  }
+
+  .saved-route-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 9px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    cursor: pointer;
+  }
+
+  .saved-route-card:hover {
+    border-color: var(--accent-landmark);
+  }
+
+  .saved-route-info {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .saved-route-name {
+    font-size: 12px;
+    color: var(--text-primary);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .saved-route-meta {
+    font-size: 10px;
+    color: var(--text-tertiary);
+  }
+
+  .saved-route-delete {
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+
+  .saved-route-delete:hover {
+    color: var(--accent-landmark);
+  }
+
+  /* Leaflet 줌 컨트롤/attribution 커스텀 스타일은 삭제 — Leaflet을 더 이상 쓰지 않아 해당 DOM 자체가
+     없음. Google Maps는 자체 기본 줌 컨트롤·저작권 표기를 자체 렌더링하며 disableDefaultUI를 켜지
+     않았으므로 기본 UI가 그대로 노출됨(별도 다크 테마 재적용은 이번 범위 밖). */
+
+  @keyframes landmark-pulse {
+    0%, 100% { box-shadow: 0 0 12px rgba(37, 99, 235, 0.6), 0 0 4px rgba(37, 99, 235, 0.9); }
+    50% { box-shadow: 0 0 18px rgba(37, 99, 235, 0.9), 0 0 6px rgba(37, 99, 235, 1); }
+  }
+
+  /* 검색창 */
+  .search-wrapper {
+    position: relative;
+    flex: 0 0 auto;
+    width: 280px;
+    max-width: 100%;
+  }
+
+  .search-input {
+    width: 100%;
+    padding: 6px 30px 6px 32px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    color: var(--text-primary);
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+
+  .search-input:focus {
+    border-color: var(--accent-landmark);
+  }
+
+  .search-input::placeholder {
+    color: var(--text-secondary);
+  }
+
+  .search-icon {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-secondary);
+    font-size: 12px;
+    pointer-events: none;
+  }
+
+  .search-clear {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 14px;
+    cursor: pointer;
+    padding: 2px 4px;
+    display: none;
+  }
+
+  .search-clear:hover {
+    color: var(--text-primary);
+  }
+
+  .search-clear.visible {
+    display: block;
+  }
+
+  /* 자동완성 드롭다운 */
+  .search-dropdown {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    background: var(--bg-panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    max-height: 320px;
+    overflow-y: auto;
+    z-index: 1500;
+    display: none;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+  }
+
+  .search-dropdown.visible {
+    display: block;
+  }
+
+  .search-result {
+    padding: 8px 12px;
+    cursor: pointer;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .search-result:last-child {
+    border-bottom: none;
+  }
+
+  .search-result:hover,
+  .search-result.active {
+    background: var(--bg-panel-alt);
+  }
+
+  .search-result-tier {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .search-result-tier.landmark { background: var(--accent-landmark); }
+  .search-result-tier.popular { background: var(--accent-popular); }
+  .search-result-tier.individual { background: var(--text-secondary); }
+
+  .search-result-content {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .search-result-name {
+    font-size: 12.5px;
+    color: var(--text-primary);
+    font-weight: 600;
+    margin-bottom: 2px;
+  }
+
+  .search-result-meta {
+    font-size: 10px;
+    color: var(--text-tertiary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .search-result-meta b { color: var(--accent-popular); font-weight: 500; }
+
+  .search-no-result {
+    padding: 16px;
+    text-align: center;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+
+  /* 검색 매치 하이라이트 */
+  .search-match {
+    color: var(--accent-landmark);
+    font-weight: 700;
+  }
+
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-top">
+    <div class="logo">오사카 <span>블로거 핀</span></div>
+    <div class="stats">
+      <span>총 <b id="total-count">-</b>개</span>
+      <span><span class="landmark">●</span> 랜드마크 <b id="landmark-count">-</b></span>
+      <span><span class="popular">●</span> 인기 <b id="popular-count">-</b></span>
+      <span>● 개별 <b id="individual-count">-</b></span>
+    </div>
+    <div class="search-wrapper">
+      <span class="search-icon">🔍</span>
+      <input
+        type="text"
+        class="search-input"
+        id="search-input"
+        placeholder="장소 검색 (예: 도톤보리, 와규, 호텔)"
+        autocomplete="off"
+      />
+      <button class="search-clear" id="search-clear" type="button" aria-label="지우기">×</button>
+      <div class="search-dropdown" id="search-dropdown"></div>
+    </div>
+    <div class="auth-widget" id="auth-widget">
+      <button class="auth-login-btn" id="btn-google-login">Google 로그인</button>
+      <div class="auth-user hidden" id="auth-user">
+        <span id="auth-user-name"></span>
+        <button class="auth-logout-btn" id="btn-google-logout">로그아웃</button>
+      </div>
+    </div>
+  </div>
+  <div class="filters">
+    <span class="filter-label">등급</span>
+    <button class="filter-btn active" data-tier="all">전체</button>
+    <button class="filter-btn" data-tier="landmark">랜드마크</button>
+    <button class="filter-btn" data-tier="popular">인기</button>
+    <button class="filter-btn" data-tier="individual">개별</button>
+    <span class="filter-divider"></span>
+    <span class="filter-label">종목</span>
+    <button class="filter-btn active" data-category="all">전체</button>
+    <button class="filter-btn" data-category="맛집">맛집</button>
+    <button class="filter-btn" data-category="카페">카페</button>
+    <button class="filter-btn" data-category="명소">명소</button>
+    <button class="filter-btn" data-category="쇼핑">쇼핑</button>
+    <button class="filter-btn" data-category="숙소">숙소</button>
+    <button class="filter-btn" data-category="기타">기타</button>
+  </div>
+</header>
+
+<div class="workspace">
+  <aside class="side-panel" id="side-panel">
+    <div class="sheet-handle" id="sheet-handle">
+      <span>내 동선 만들기</span>
+    </div>
+
+    <!-- 섹션 1: 모드 탭 -->
+    <div class="mode-tabs">
+      <button class="mode-tab active" id="tab-free" data-mode="free">자유 담기</button>
+      <button class="mode-tab" id="tab-ai" data-mode="ai">AI 추천</button>
+    </div>
+
+    <div class="panel-divider"></div>
+
+    <!-- 섹션 2: 모드별 본문 -->
+    <div class="mode-body" id="mode-body-free">
+      <div class="free-mode-hint">
+        지도의 핀을 클릭하고 팝업에서 <b style="color:#e8a672">"내 동선에 추가"</b>를 눌러보세요.
+      </div>
+    </div>
+
+    <div class="mode-body hidden" id="mode-body-ai">
+      <div class="field-group">
+        <div class="field-label">출발지</div>
+        <button class="field-btn" id="btn-set-origin">
+          <span class="field-btn-icon">📍</span><span id="origin-label">지도에서 출발지 찍기</span>
+        </button>
+      </div>
+
+      <details class="ai-options">
+        <summary>세부 옵션 (스타일·강도)<span class="ai-options-arrow">▾</span></summary>
+      <div class="field-group">
+        <div class="field-label">여행 스타일</div>
+        <div class="option-grid" id="style-options">
+          <button class="option-chip selected" data-style="balanced">균형</button>
+          <button class="option-chip" data-style="food">맛집투어</button>
+          <button class="option-chip" data-style="landmark">명소중심</button>
+          <button class="option-chip" data-style="cafe">카페산책</button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <div class="field-label">강도</div>
+        <div class="option-row" id="intensity-options">
+          <button class="option-chip" data-intensity="light">샤방<br>4~5곳</button>
+          <button class="option-chip selected" data-intensity="normal">보통<br>6~8곳</button>
+          <button class="option-chip" data-intensity="hard">하드코어<br>9~12곳</button>
+        </div>
+      </div>
+      </details>
+
+      <button class="generate-btn" id="btn-generate-route">동선 생성</button>
+    </div>
+
+    <div class="panel-divider"></div>
+
+    <!-- 섹션 3: 동선 리스트 (공통) -->
+    <div class="route-section">
+      <div class="route-section-header">
+        <span class="route-section-title">내 동선</span>
+        <button class="route-clear-btn" id="btn-clear-route">초기화</button>
+      </div>
+      <div class="route-list" id="route-list">
+        <div class="route-empty" id="route-empty">
+          아직 담긴 장소가 없습니다
+        </div>
+      </div>
+      <div class="route-summary" id="route-summary" style="display:none">
+        총 <b id="route-count">0</b>곳 · 예상 이동 <b id="route-distance">-</b>
+      </div>
+      <button class="route-action-btn" id="btn-draw-route" disabled>지도에 동선 그리기</button>
+      <button class="route-action-btn" id="btn-export-kml">KML로 내보내기</button>
+
+      <!-- 2026-07-05: 동선 저장/불러오기 (로그인 시에만 보임) -->
+      <div class="sync-section hidden" id="sync-section">
+        <div class="panel-divider" style="margin: 12px 0;"></div>
+        <button class="route-action-btn" id="btn-save-route" disabled>내 동선 저장</button>
+        <div class="saved-routes-title">저장된 동선</div>
+        <div class="saved-routes-list" id="saved-routes-list">
+          <div class="saved-routes-empty">저장된 동선이 없습니다</div>
+        </div>
+      </div>
+      <div class="sync-hint" id="sync-hint">로그인하면 동선을 저장하고 다른 기기에서도 불러올 수 있습니다</div>
+    </div>
+  </aside>
+  <div class="resizer" id="resizer"></div>
+  <div id="map"></div>
+</div>
+
+<div class="pin-count-badge">표시 <b id="visible-count">-</b>개 · 스냅샷 <span id="snapshot-date">-</span></div>
+
+<script>
+function getTier(count) {
+  if (count >= 8) return 'landmark';
+  if (count >= 3) return 'popular';
+  return 'individual';
+}
+
+function getTierLabel(tier) {
+  return { landmark: '랜드마크', popular: '인기', individual: '개별' }[tier];
+}
+
+function makeMarkerContent(tier) {
+  // AdvancedMarkerElement는 content로 DOM 엘리먼트를 받음. 기존 divIcon의 iconAnchor 중앙 정렬을
+  // translate(-50%,-50%)로 근사 재현 — 정확한 앵커 오프셋은 실제 브라우저 확인 필요(공식 문서에 명시된
+  // 기본 앵커 기준점이 없어 Google 샘플의 translate 보정 기법을 따름).
+  const wrapper = document.createElement('div');
+  wrapper.style.transform = 'translate(-50%, -50%)';
+  if (tier === 'landmark') {
+    wrapper.innerHTML = `<div style="
+      width:22px;height:22px;
+      border-radius:50%;
+      background:var(--accent-landmark);
+      border:2px solid var(--accent-hover);
+      animation: landmark-pulse 2.5s ease-in-out infinite;
+      position: relative;
+    "><div style="
+      position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+      color:#fff; font-size:12px; font-weight:900;
+    ">★</div></div>`;
+  } else if (tier === 'popular') {
+    wrapper.innerHTML = `<div style="
+      width:16px;height:16px;
+      border-radius:50%;
+      background:var(--accent-popular);
+      border:2px solid #b45309;
+      box-shadow:0 0 6px rgba(245,158,11,0.55);
+    "></div>`;
+  } else {
+    wrapper.innerHTML = `<div style="
+      width:10px;height:10px;
+      border-radius:50%;
+      background:var(--accent-individual);
+      border:1px solid var(--text-tertiary);
+    "></div>`;
+  }
+  return wrapper;
+}
+
+let map;
+// Google Maps 비동기 로드(콜백=initMap) 완료를 기다려야 하는 코드가 이 Promise를 await/then 하면
+// map이 undefined인 채로 실행되는 레이스 컨디션을 피할 수 있음
+let mapReadyResolve;
+const mapReadyPromise = new Promise(r => mapReadyResolve = r);
+
+function initMap() {
+  // 다크 테마는 4단계 이후 Styled Maps JSON을 styles 배열로 추가해 별도 적용 예정 — 지금은 기본 스타일 유지
+  map = new google.maps.Map(document.getElementById('map'), {
+    center: { lat: 34.6937, lng: 135.5023 },
+    zoom: 13,
+    mapId: '75d54d98b81e458d40b6367c', // Advanced Markers 사용에 필수 — 지도 관리 목록에서 확인된 실제 Map ID
+  });
+  mapReadyResolve(map);
+}
+
+let allMarkers = [];
+let activeInfoWindow = null; // 현재 열린 InfoWindow (다른 마커/지도 클릭 시 닫기용)
+let tierFilter = new Set();
+let categoryFilter = new Set();
+
+function updateVisibility() {
+  let visible = 0;
+  allMarkers.forEach(m => {
+    const tierMatch = tierFilter.size === 0 || tierFilter.has(m._tier);
+    const catMatch = categoryFilter.size === 0 || categoryFilter.has(m._category);
+    if (tierMatch && catMatch) {
+      m.map = map;
+      visible++;
+    } else {
+      m.map = null;
+    }
+  });
+  document.getElementById('visible-count').textContent = visible;
+}
+
+// [SNAPSHOT BUILD] — pins 데이터는 build_snapshot_html.py가 임베드
+// 개발 중 map_template.html은 fetch fallback 없음. 스냅샷 빌드 후에만 동작.
+const __EMBEDDED_PINS__ = [{"name":"오사카성","lat":34.6872571,"lng":135.5258546,"formatted_address":"1-1 Ōsakajō, Chuo Ward, Osaka, 540-0002 일본","aliases":[],"source_count_raw":14,"popularity":12,"review_needed":false,"sources":[{"blogger_id":"naver:yimsswon","source_link":"https://blog.naver.com/yimsswon/224177217253","grade":"부가","context":"천수각 주변으로 약 3천 그루의 벚나무가 심어진 명소로 소개됨","visit_date":"2026-02-09"},{"blogger_id":"naver:wlsgml850","source_link":"https://blog.naver.com/wlsgml850/222762934731","grade":"부가","context":"4번 방문 경험 언급, 주유패스로 무료 입장, 성 위에서의 주변 풍경 묘사, 배를 타고 수각 근처를 도는 활동 설명","visit_date":"2022-06-07"},{"blogger_id":"naver:sunnyssam73","source_link":"https://blog.naver.com/sunnyssam73/224191891026","grade":"부가","context":"제목에 직접 포함되었으며, 본문에서 5회 이상 언급. 벚꽃 개화시기(3월 23-27일, 만개 4월 1-4일), 입장료(성인 1200엔, 대학생 600엔, 중학생 이하 무료), 천수각 내부 박물관 및 8층 전망대, 벚나무 3천 그루 이상 등 구체적으로 묘사","visit_date":"2026-02-23"},{"blogger_id":"naver:rdal89","source_link":"https://blog.naver.com/rdal89/224208051577","grade":"부가","context":"제목에 직접 포함되었으며, 본문 전체에서 5회 이상 언급. 기본정보(운영시간 9시~17시), 입장료(성인 1,200엔), 천수각 전시관 내용(히데요시와 오사카성 변천사 전시), 벚꽃 시즌 특징, 가는 길(오사카 비즈니스 파크역, 모리노미야역 루트), 상세한 방문 후기(공원 풍경, 석축, 해자, 벚나무 묘사, 사진 명소 안내 등) 포함. 약 3000자 이상의 대부분의 본문이 이 장소에 할애됨.","visit_date":"2026-03-10"},{"blogger_id":"naver:fabrunch","source_link":"https://blog.naver.com/fabrunch/224221549540","grade":"부가","context":"제목에 포함, 본문 전체에 걸쳐 기본정보(주소·운영시간·입장료 1,200엔), 천수각 구조(8층 규모·5층 전시관·최상층 전망대), 벚꽃 명소로서의 경험(성벽 산책로·벚꽃 터널·인생샷 스팟), 근처 교통 정보(JR 순환선·지하철역·도보 거리) 등 5회 이상 등장하며 구체적으로 묘사","visit_date":"2026-03-18"},{"blogger_id":"naver:himawari_tw","source_link":"https://blog.naver.com/himawari_tw/224206013760","grade":"부가","context":"DAY 1 일정에서 '대표 벚꽃 스팟인 오사카성 일대를 중심으로 도심 벚꽃 풍경을 먼저 만난다'고 구체적으로 명시되며, 도심 벚꽃 경험의 핵심 장소로 다뤄짐","visit_date":"2026-03-06"},{"blogger_id":"naver:bb893","source_link":"https://blog.naver.com/bb893/224204564888","grade":"부가","context":"도요토미 히데요시가 세운 오사카의 랜드마크로, 사계절 내내 아름다운 풍경을 선사하며 특히 봄 벚꽃과 가을 단풍이 웅장함을 더한다는 점, 넓은 공원을 산책하며 여유를 찾을 수 있다는 점, 역사적 의미와 함께 가족 여행객들에게 인기라는 구체적 설명 포함","visit_date":"2026-03-04"},{"blogger_id":"naver:barbieone","source_link":"https://blog.naver.com/barbieone/223492832539","grade":"부가","context":"위치(덴마바시역 도보 15분), 입장료(540엔), 게이한패스 할인, 천수각 등 여러 차례 언급되고 구체적으로 묘사","visit_date":"2024-06-27"},{"blogger_id":"naver:bahna2","source_link":"https://blog.naver.com/bahna2/224011737920","grade":"부가","context":"본문에서 4회 이상 등장. 오사카 단풍 명소 1위로 지정되었고, 단풍이 제일 보기 좋다는 평가, 파티나 오사카 호텔 개장 언급, 천수각 방문 권유 등 구체적으로 다뤄짐","visit_date":"2025-09-17"},{"blogger_id":"naver:messier1212","source_link":"https://blog.naver.com/messier1212/224242281534","grade":"부가","context":"벚꽃 명소로 여러 번 언급(5회 이상). 유료 입장, 주변 공원 무료, 한 바퀴 도는 경험 묘사, 규모 설명, 북서쪽 입구 정보, 목요일 기준 만개 직전 개화 상황 언급, CCTV 확인 가능 정보 제시","visit_date":"2026-04-06"},{"blogger_id":"naver:workerjj","source_link":"https://blog.naver.com/workerjj/224150427636","grade":"부가","context":"오사카 벚꽃 명소로 한 단락 이상 구체적으로 묘사됨. 저자의 개인적 평가('원픽'), 건축물의 아름다움, 벚꽃과의 조화, 가는 길의 벚꽃길 산책 경험 등이 약 150자 이상 기술됨","visit_date":"2026-01-23"},{"blogger_id":"naver:lsh5755","source_link":"https://blog.naver.com/lsh5755/223941387718","grade":"부가","context":"하루카스 300 전망대에서 조망되는 오사카 랜드마크로 한 번 언급. 전망대 내에서 실제로 보이는 대상지로 언급되나 장소 자체에 대한 구체적 묘사 없음","visit_date":"2025-07-21"}],"category":"명소","description":"천수각 주변 3천 그루 벚나무와 해자 산책로, 야간 개장으로 야벚꽃을 감상할 수 있는 오사카 대표 명소","id":"osaka_p_312c7c90","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAbx8YBqSgpH0hXzlH45bo3t532KQdGdPaKaDCLXtDeVA-UB6t-pulLPSQvCjD3JAb8HKt7xVqlZc-bYIWCTtRAlhctanJLLGraYXxnlufoqmXHDPwAYkhp_obyS7ZXzO1LYqAckHVA-YYe8NlLoWkT=s4800-h400","photoAttribution":{"name":"Wayman HO","uri":"https://maps.google.com/maps/contrib/100789360090070523325"}},{"name":"쿠로몬시장","lat":34.6653511,"lng":135.5062417,"formatted_address":"2 Chome-21 Nipponbashi, Chuo Ward, Osaka, 542-0073 일본","aliases":[],"source_count_raw":11,"popularity":5,"review_needed":false,"sources":[{"blogger_id":"naver:hn_bong","source_link":"https://blog.naver.com/hn_bong/224259119566","grade":"부가","context":"본문에서 니혼바시 츠루야의 위치 설명 시 '입구 바로 맞은편에 있어서 시장 구경하고 방문하기도 좋다'고 한 문장으로만 언급되어 위치 설명 목적 - 추출 불가","visit_date":"2026-04-20"},{"blogger_id":"naver:wlsgml850","source_link":"https://blog.naver.com/wlsgml850/222762934731","grade":"부가","context":"난바 시내 위치, 지역 음식과 신선한 회를 맛볼 수 있는 장소, 현지인들이 자주 찾는 시장으로의 평가, 오사카 여행지 음식 명소로 소개","visit_date":"2022-06-07"},{"blogger_id":"naver:nicenomo","source_link":"https://blog.naver.com/nicenomo/224259371218","grade":"부가","context":"제목에 직접 포함 + 본문에서 5회 이상 등장 + 200년 역사, 190여 개 상점, 영업시간(09:00~18:00), 위치 정보, 분위기(찐로컬, 다양한 해산물·와규·과일·스시·타코야키·카이센동 등) 구체 묘사","visit_date":"2026-04-21"},{"blogger_id":"naver:fabrunch","source_link":"https://blog.naver.com/fabrunch/224326078308","grade":"부가","context":"제목 포함 + 본문 5회 이상 등장 + 2단락 이상 구체적 묘사 (200년 역사, 해산물·스시·장어덮밥·라멘·쿠시카츠·디저트·쇼핑 등 음식과 쇼핑 경험 상세 설명, 분위기·물가·가게 특징 기술)","visit_date":"2026-06-24"},{"blogger_id":"naver:lazynana1","source_link":"https://blog.naver.com/lazynana1/224280757497","grade":"부가","context":"초밥, 장어덮밥, 게요리 등 일본 현지 음식 묘사 + 시장 분위기 평가 + 어린이 방문 계획 언급 (1단락 이상 구체 묘사)","visit_date":"2026-05-10"}],"category":"쇼핑","description":"난바역 인근 200년 전통시장, 신선한 해산물·와규·타코야키 등 190여 개 상점에서 즉석 요리로 즐기는 로컬 맛집","id":"osaka_p_ef740761","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjDpOfhwQMI7463mIsYsE1Alxujiqo71uaqyIcJChUqGAIXh_ArGyLPJYkdNg226nwzCPOZoxHakphjo-yDIWblcCvM6EzrCat956ZO_geDB7METP-g2HsVQLcBjfyHQBEOCk-QeJVqPd-c=s4800-h400","photoAttribution":{"name":"Jensen Chua Photography","uri":"https://maps.google.com/maps/contrib/107119841055579439303"}},{"name":"우메다 공중정원 (梅田スカイビル空中庭園)","lat":34.7054375,"lng":135.4903279,"formatted_address":"일본 〒531-6039 Osaka, Kita Ward, Ōyodonaka, 1-chōme−1−８８ 梅田スカイビル","aliases":[],"source_count_raw":7,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:hn_bong","source_link":"https://blog.naver.com/hn_bong/224314908712","grade":"부가","context":"본문에서 '우메다 공중정원 방문 전에 들렀다', '우메다 공중정원까지도 도보로 10분도 걸리지 않는 거리', '저녁에 전망대 가기 전이나 후에 방문하기 딱 좋은 위치' 등 위치 설명 및 동선 언급만 있으며, 장소 자체에 대한 구체적인 묘사 없음","visit_date":"2026-06-13"}],"category":"명소","description":"우메다역 인근의 흑모와우 무한리필 야키니쿠, 공중정원 방문 전후에 방문하기 좋은 위치","id":"osaka_p_e70ebb6b","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAfTh9Ec-zXBa8uAWY6Sbo-1ib3IXlQ5hsYhQKNr1-y43qkuC_OkhMqFGJQb75WHoixey5Nz9DrCUcDxG7-5CowlLAo2tCKwGTyVGQfjGXQqhsdKrIjeK-Xv1dvb2ABCTmPZVCc-_td5aEmDQ=s4800-h400","photoAttribution":{"name":"자유행복","uri":"https://maps.google.com/maps/contrib/109758745668896491693"}},{"name":"유니버셜 스튜디오 재팬","lat":34.6656768,"lng":135.4323185,"formatted_address":"2-chōme-1-33 Sakurajima, Konohana Ward, Osaka, 554-0031 일본","aliases":[],"source_count_raw":7,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:bonniegets","source_link":"https://blog.naver.com/bonniegets/224278021462","grade":"부가","context":"해리포터, 닌텐도월드, 미니언파크 등 추천 에어리어 명시, 익스프레스 패스와 오픈런 전략 설명, 센서 마법지팡이 구매 및 해리포터 마법 체험 등 한 단락 이상의 상세한 방문 가이드","visit_date":"2026-05-07"}],"category":"명소","description":"오사카의 테마파크, 해리포터·닌텐도월드·미니언파크 등 인기 어트랙션이 가득하며 오픈런이나 익스프레스 패스 추천","id":"osaka_p_76c6faac","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjDiGP_UsulOCEFodfFawt1qFmuvZpvRNL3azkItxkqIld1FIZonmeZ9HgzNW1PJXHYX2upHjdckKdltLpqGFD4VPf_7fFYRQ4eDQTRtqINUFj_RVtU1G9P1vJDGpmMkFXELsXN-azzDR1eG=s4800-h400","photoAttribution":{"name":"Daniel L","uri":"https://maps.google.com/maps/contrib/110918989484245196392"}},{"name":"하루카스 300","lat":34.6463062,"lng":135.5133091,"formatted_address":"1-chōme-1-43 Abenosuji, Abeno Ward, Osaka, 545-6016 일본","aliases":[],"source_count_raw":5,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:bonniegets","source_link":"https://blog.naver.com/bonniegets/224278021462","grade":"부가","context":"통유리를 통해 오사카 시내를 360도 파노라마 뷰로 감상 가능, 천장이 뚫린 구조로 개방감 좋음, 카페에서 전망 감상하며 사진 촬영 및 음료 가능 등 구체적인 방문 경험 묘사","visit_date":"2026-05-07"}],"category":"명소","description":"일본 최고 높이의 전망대에서 통유리를 통해 오사카 시내를 360도 파노라마로 감상하고 카페에서 휴식하기","id":"osaka_p_3a84c3f9","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCY02KSBvVag-055OcdiwUfXh533RnFxOHvDdKnnol8VZzCnu-egpeGYhmJCEcHUG4DqXmFmrGR0N9siefEQiVH5efYnz-9m3OHAv8LoewFCEhbYEsVeQM0z-CBanv0R69ihK9XDl4zS9l7wA=s4800-h400","photoAttribution":{"name":"風有無（ふむ）","uri":"https://maps.google.com/maps/contrib/103218366508674602454"}},{"name":"츠텐카쿠 전망대","lat":34.6524992,"lng":135.5063058,"formatted_address":"1-chōme-18-6 Ebisuhigashi, Naniwa Ward, Osaka, 556-0002 일본","aliases":[],"source_count_raw":4,"popularity":3,"review_needed":false,"sources":[{"blogger_id":"naver:yimsswon","source_link":"https://blog.naver.com/yimsswon/224104683150","grade":"부가","context":"본문에서 4회 이상 언급 + 위치·영업시간·입장료 정보 + 1912년 건설 역사, 360도 전망·투명 창문 슬라이더 체험, 신세카이 지역의 복고풍 감성, 주변 관광지(혼도리 상점가·덴노지 공원·메가 돈키호테·잔잔 요코초) 등 약 300자 이상 구체적으로 다룸","visit_date":"2025-12-10"},{"blogger_id":"naver:workerjj","source_link":"https://blog.naver.com/workerjj/224197290666","grade":"부가","context":"입장료·운영 정보, 타워 슬라이더 상세 묘사(66m, 10초, 이용 제한 조건), 신세카이 거리 환경 설명, 패스 할인 정보 포함","visit_date":"2026-03-01"},{"blogger_id":"naver:doa_pic","source_link":"https://blog.naver.com/doa_pic/221065979534","grade":"부가","context":"제목 포함, 본문 전체에서 5회 이상 등장. 1912년 역사, 엘리베이터 설치 정보, 오사카 주유패스 무료 이용 가능, 야경 관광 경험, 오사카 시내 조망 등 구체적 묘사","visit_date":"2017-08-03"}],"category":"명소","description":"신세카이 중심의 1912년 역사 철탑, 360도 전망과 66m 타워 슬라이더로 스릴을 즐기는 명소(성인 1,200엔)","id":"osaka_p_84ba1f4c","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBI276DpcmXfpJhw2yCcG06pXkCx2VoEtsLdcFPpdQLaPjk9JdtUBMHrt_S2cnJO7vmTOPSobrYJ7UN0dHgRgb0oDbmxKD5AkHtn0ssLB1BnDDHU1yEmct8bCn_39lVbr8vhcvwjlgwOHgI=s4800-h400","photoAttribution":{"name":"張荃","uri":"https://maps.google.com/maps/contrib/107361611774113124305"}},{"name":"스시 본본","lat":34.6667817,"lng":135.5019624,"formatted_address":"일본 〒542-0076 Osaka, Chuo Ward, Namba, 3-chōme−4−１６ ECS第32ビル 7F-A","aliases":[],"source_count_raw":4,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:rdal89","source_link":"https://blog.naver.com/rdal89/224272631745","grade":"부가","context":"본문에서 약 3000자 이상 구체적으로 다룬 장소. 분위기(밝은 나무 톤 상판, 은은한 조명, 카운터석 중심), 셰프의 초밥 제조 과정 관찰, 메뉴 4가지(10점·15점·극미·럭셔리 코스), 음료 종류, 알레르기 확인 서비스, 도미·연어·삼치·방어·전갱이 등 7종 이상의 스시 맛과 식감에 대한 상세 묘사, 영업시간, 입장 동선 설명 포함","visit_date":"2026-05-05"}],"category":"맛집","description":"난바역 근처 카운터식 초밥 오마카세, 셰프가 당일 재료로 구성한 코스를 차분한 분위기에서 즐기는 곳","id":"osaka_p_98e00bea","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjDdzHhU74PdrSYFC3FBhMu4rAAEB_flGWDfBGVyAc_nI3loNvH7HPmRIIWxU0s1lhLOeuJlpWUsvZrYQp10_RGK5M7kgHhqfEF1_rlM3RN0Ihqlhbi6rVcEDsgEZoeJGl9N2Wsue-v_SWYhJLm2ZmqQ=s4800-h400","photoAttribution":{"name":"yukihiro","uri":"https://maps.google.com/maps/contrib/112288899542817230021"}},{"name":"난바파크스","lat":34.6616083,"lng":135.5019349,"formatted_address":"2-chōme-10-70 Nanbanaka, Naniwa Ward, Osaka, 556-0011 일본","aliases":[],"source_count_raw":4,"popularity":3,"review_needed":false,"sources":[{"blogger_id":"naver:tnwlsdl702","source_link":"https://blog.naver.com/tnwlsdl702/224118997437","grade":"부가","context":"9층에서 2층까지 이어지는 빛의 폭포, 건물 전체의 화려한 조명과 등블 프로젝션 매핑 묘사. 루프탑 가든의 일루미네이션, 8층과 입구 주변의 화이트 앤 골드 테마 빛의 초원과 포토존 설명. 파크스 가든의 넓은 공간과 다채로운 분위기, 루프탑 실외 공간의 추운 기온에 대한 안내 등 본문 전체에 걸쳐 5회 이상 등장하며 구체적으로 다룸","visit_date":"2025-12-22"},{"blogger_id":"naver:bahna2","source_link":"https://blog.naver.com/bahna2/222967065468","grade":"부가","context":"제목에 '난바파크스 야경'으로 명시되었으나 본문에서 실질적 언급 없음. 추출 불가","visit_date":"2022-12-27"},{"blogger_id":"naver:charla1005","source_link":"https://blog.naver.com/charla1005/224263707925","grade":"부가","context":"본문에서 3회 이상 명시적으로 언급됨. 센타라 그랜드 호텔 바로 옆에 위치한 쇼핑몰으로, 호텔과의 브릿지 연결, 비오는 날에도 접근 가능한 편의성, 호텔 출입문에서 10초 거리의 부대시설 수준의 접근성이 구체적으로 묘사됨.","visit_date":"2026-04-24"}],"category":"명소","description":"난바역 인근의 복합시설로 9층부터 2층까지 이어지는 빛의 폭포와 프로젝션 매핑 일루미네이션이 야경 명소","id":"osaka_p_f9ca7e7b","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBDnu_XSTrzllIsfCJABaQ8JDSYKHDV72xuIJ7lL-PNDy8lPgz0u-OoqJyE8A-5jOgLggv1SxS7OqUUfsPHqPDxNOi0uPqFpk59pFH0jwd1rr31vN8w9qrs_Tl9dlT6LFU7QWEyou0IF0nf=s4800-h400","photoAttribution":{"name":"Namba Parks","uri":"https://maps.google.com/maps/contrib/104774008825957087146"}},{"name":"돈키호테","lat":34.7032174,"lng":135.5009133,"formatted_address":"4-16 Komatsubarachō, Kita Ward, Osaka, 530-0018 일본","aliases":[],"source_count_raw":3,"popularity":3,"review_needed":false,"sources":[{"blogger_id":"naver:bloomingjeju","source_link":"https://blog.naver.com/bloomingjeju/224295775087","grade":"부가","context":"층별 쇼핑 경험, 구매 식품 목록(간장계란, 우마이봉, 곤약젤리 등), 쇼핑 팁, 운반 경험 등 한 단락 분량으로 구체적 묘사","visit_date":"2026-05-25"},{"blogger_id":"naver:barbieone","source_link":"https://blog.naver.com/barbieone/200000014350","grade":"부가","context":"본문에서 2회 등장. 24시간 영업 정보, 햅파이브 관람차에서 보이는 위치, 관람차 하차 후 방문하여 쇼핑한 경험 묘사","visit_date":""},{"blogger_id":"naver:messier1212","source_link":"https://blog.naver.com/messier1212/224257551611","grade":"부가","context":"호텔에서 도보 1분 거리, 24시간 운영, 쇼핑 경험(저녁 혼잡 vs 늦은 밤·아침 시간 여유로운 쇼핑) 및 짐 보관 후 쇼핑 가능한 장점 구체 묘사","visit_date":"2026-04-19"}],"category":"쇼핑","description":"도톤보리 거리의 24시간 영업 종합쇼핑몰, 포켓몬카드·과자·간식 등 방대한 상품 보유","id":"osaka_p_c234159e","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAHqQ8sUjRoSaf4SqaYgfohpHlEprNX9FVMv5ZnTDXciGXOMRkTlG2dRfAZ2bCrCOrNPTsvEbVfX9Awpc2osQzGDboHf35-o5tbPvpwnqWpoljHGYanjLowGyIFpCuLPdplTirjgWi4UtDx=s4800-h400","photoAttribution":{"name":"t s","uri":"https://maps.google.com/maps/contrib/112228717848982338439"}},{"name":"텐마 사카바 스시킨","lat":34.7065977,"lng":135.5112241,"formatted_address":"5-chōme-7-28 Tenjinbashi, Kita Ward, Osaka, 530-0041 일본","aliases":[],"source_count_raw":3,"popularity":2,"review_needed":false,"sources":[{"blogger_id":"naver:ay5870","source_link":"https://blog.naver.com/ay5870/224301270968","grade":"부가","context":"영업시간, 위치, 내부 구조(1층 카운터석, 2층 4인석), 분위기, 메뉴 구성(스시, 롤, 우나기, 참다랑어, 성게알, 사시미, 튀김, 어묵 등), QR코드 주문 시스템 한국어 지원, 오토시 330엔, 7종 모듬회 1,540엔 등 가격, 방문 경험 및 음식 맛(갑오징older 초밥, 새우초밥, 연어초밥, 연어 타르타르 튀김 등) 상세 묘사","visit_date":"2026-05-30"},{"blogger_id":"naver:dbslghksl","source_link":"https://blog.naver.com/dbslghksl/224301196690","grade":"부가","context":"영업시간, 위치, 예약 방법(온라인 예약 안내), 직원 서비스 평가, 주문 방식(QR 스마트폰), 오토오시 설명, 실제 방문 경험(웨이팅 상황, 직원 친절함), 모듬사시미와 나다레스시(산사태초밥) 등 메뉴별 맛과 가격 설명이 본문 대부분에 걸쳐 구체적으로 기술됨","visit_date":"2026-05-30"}],"category":"맛집","description":"텐마역 도보 3분, 현지인 사랑받는 카운터 스시 이자카야로 신선한 사시미와 어묵을 가성비 있게 즐기는 곳","id":"osaka_p_3cb1fc79","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjD9OXTym3K6BNrC_KA7fM4P-XTp_sGS-t9q5s5ex9qN9YxzP-gyp-91bInVHkkSw7UxvcV93oERAKViTGS2yq4ts3v4aooDhJ7P4aDlFbsowz8hoZPX88yoemR92yePKaLRZAQjYfZnflVp=s4800-h400","photoAttribution":{"name":"天満酒場 すし金","uri":"https://maps.google.com/maps/contrib/103803739527101509340"}},{"name":"천수각","lat":34.6872962,"lng":135.5258605,"formatted_address":"1-1 Ōsakajō, Chuo Ward, Osaka, 540-0002 일본","aliases":[],"source_count_raw":3,"popularity":3,"review_needed":false,"sources":[{"blogger_id":"naver:sunnyssam73","source_link":"https://blog.naver.com/sunnyssam73/224191891026","grade":"부가","context":"본문에서 3회 이상 언급. 입장료 정보(성인 1200엔, 대학생·고등학생 600엔, 중학생 이하 무료), 내부 구성(역사 박물관 및 8층 전망대), 오사카성의 상징 등 구체적으로 묘사","visit_date":"2026-02-23"},{"blogger_id":"naver:rdal89","source_link":"https://blog.naver.com/rdal89/224208051577","grade":"부가","context":"제목에 직접 포함되었으며, 본문에서 4회 이상 언급. 전망대로서의 기능(천수각 전망대에서 내려다본 벚꽃 풍경), 입장료 안내, 내부 전시 내용(히데요시와 오사카성 변천사 전시관), 벚꽃 시즌 방문 시 대기 시간(30분~1시간) 등 구체적으로 다뤄짐.","visit_date":"2026-03-10"},{"blogger_id":"naver:fabrunch","source_link":"https://blog.naver.com/fabrunch/224221549540","grade":"부가","context":"국가지정 고건축물 설명, 입장료·운영시간 명시, 내부 8층 규모 구성, 5층 전쟁/전투 모형 전시, 최상층 전망대에서의 도심 전경과 벚꽃 경험 등 구체적으로 묘사","visit_date":"2026-03-18"}],"category":"명소","description":"천수각 전망대에서 벚나무가 풍성한 성곽과 분홍빛 벚꽃을 감상할 수 있는 일본 대표 역사 명소","id":"osaka_p_e487ecfa","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCwWVbVUHn0Cd60TEfekB2ybwkNB8PYS-kT5ZP339qVmBGK_QvoprmK8ulHlz6nX3yLjWLu7kTJdIPLpBJQR-kc_7ZR8hkP4mQzdtvMt7eAATLKFPMk7zh5IjTYa9u6Y85FN1pV_6Xq85UvFyBagBBY=s4800-h400","photoAttribution":{"name":"yukako kimoto","uri":"https://maps.google.com/maps/contrib/104149530345325305796"}},{"name":"헵파이브","lat":34.7040897,"lng":135.5004632,"formatted_address":"5-15 Kakudachō, Kita Ward, Osaka, 530-0017 일본","aliases":[],"source_count_raw":3,"popularity":2,"review_needed":false,"sources":[{"blogger_id":"naver:hu027","source_link":"https://blog.naver.com/hu027/224292302652","grade":"부가","context":"위치 설명에서 '헵파이브 관람차 가까이에 위치' 및 '우메다역 앞, 헵파이브 앞 접근성 좋은 곳'으로 2회 언급되지만, 실제 방문 장소가 아닌 위치 참조 지점으로만 사용됨 - 추출 금지","visit_date":"2026-05-21"},{"blogger_id":"naver:workerjj","source_link":"https://blog.naver.com/workerjj/224197290666","grade":"부가","context":"관람차 탑승 경험 묘사, 블루투스 노래 청취 기능 설명, 낮·야경 모두 방문 추천, 입장료(800엔)·패스 할인 정보","visit_date":"2026-03-01"}],"category":"기타","description":"우메다역 근처 관람차, 블루투스로 음악을 들으며 시내 야경과 낮 풍경을 감상, 입장료 800엔","id":"osaka_p_a9be5c3b","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjC6aJD8eAWLIjFsBVYffa-w0YXIiKFPiHfY8Fykv83Gm6plSj49kLfAuxcfxL2L_qxwB5yh9o7oH8f4sFd5Okz-DbYtICiv7iizGL8i51ABT4pr564lpiMFZyPYorLrnUSRcPg_Zb_tf6K0sw=s4800-h400","photoAttribution":{"name":"HEP FIVE","uri":"https://maps.google.com/maps/contrib/113146095286890035727"}},{"name":"신세카이","lat":34.6516013,"lng":135.5059562,"formatted_address":"2 Chome-5 Ebisuhigashi, Naniwa Ward, Osaka, 556-0002 일본","aliases":[],"source_count_raw":2,"popularity":2,"review_needed":false,"sources":[{"blogger_id":"naver:yimsswon","source_link":"https://blog.naver.com/yimsswon/224104683150","grade":"부가","context":"본문에서 2회 이상 언급 + 옛 재팬을 떠올게 하는 복고풍 감성 있는 거리, 차별화된 분위기·놀거리 다양성 등 약 100자 이상 묘사","visit_date":"2025-12-10"},{"blogger_id":"naver:doa_pic","source_link":"https://blog.naver.com/doa_pic/221065979534","grade":"부가","context":"제목 포함, 본문 전체에서 6회 이상 등장. 술집·이자카야 밀집, 와규·타코야끼·쿠시카츠 등 음식 풍부, 현지인 비율 높음, 복고적 감성, 오사카 서민 정서 등 약 한 단락 이상 상세 묘사","visit_date":"2017-08-03"}],"category":"맛집","description":"복고풍 감성의 신세카이 지역, 이자카야와 쿠시카츠 맛집이 밀집한 잔잔 요코초 골목","id":"osaka_p_964429c2","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjDc-2F-D6qeiaH35dQoyNNGMLZbRJZNIl_EtvOmj_qKFjuiE9UjrVp6jlK1LQCDRKCNZg8yln5v7eGDuc0cExHyQooT8zVX8g0QjVhkz63S5l1ubVbL72Y7FpB6mbFTjTxmeGu2MlalNcV4AIhUYdc=s4800-h400","photoAttribution":{"name":"Ekg Noza","uri":"https://maps.google.com/maps/contrib/104900850723225862282"}},{"name":"츠텐카쿠 타워","lat":34.652455,"lng":135.5064993,"formatted_address":"1-chōme-18-6 Ebisuhigashi, Naniwa Ward, Osaka, 556-0002 일본","aliases":[],"source_count_raw":2,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:bonniegets","source_link":"https://blog.naver.com/bonniegets/224138246509","grade":"부가","context":"전망대, 츠텐카쿠 슬라이더(시간대별 인원 제한 설명), 다이브앤워크 액티비티 안내, 가격 정보(다이브앤워크 300엔), 주유패스 이용 시 전부 무료 설명, 베스트 5 네 번째 추천 장소로 약 150자 이상 구체적 설명","visit_date":"2026-01-08"}],"category":"명소","description":"오사카의 액티비티 명소, 전망대·슬라이더·다이브앤워크로 타워 위에서 스릴을 즐길 수 있는 곳","id":"osaka_p_518b6b4f","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBI276DpcmXfpJhw2yCcG06pXkCx2VoEtsLdcFPpdQLaPjk9JdtUBMHrt_S2cnJO7vmTOPSobrYJ7UN0dHgRgb0oDbmxKD5AkHtn0ssLB1BnDDHU1yEmct8bCn_39lVbr8vhcvwjlgwOHgI=s4800-h400","photoAttribution":{"name":"張荃","uri":"https://maps.google.com/maps/contrib/107361611774113124305"}},{"name":"헵파이브 관람차","lat":34.7038153,"lng":135.499969,"formatted_address":"일본 〒530-0017 Osaka, Kita Ward, Kakudachō, 5−１５ HEP FIVE 7F","aliases":[],"source_count_raw":2,"popularity":2,"review_needed":false,"sources":[{"blogger_id":"naver:bonniegets","source_link":"https://blog.naver.com/bonniegets/224138246509","grade":"부가","context":"2026년 4월까지 보수공사로 운영 중단 안내, 4월 이후 방문 추천, 베스트 5 다섯 번째 추천 장소","visit_date":"2026-01-08"},{"blogger_id":"naver:hu027","source_link":"https://blog.naver.com/hu027/224297356586","grade":"부가","context":"가게 위치 설명에서 '헵파이브 관람차랑도 가까워서 여기 관광할 때 가기도 딱 좋은 위치' 한 문장으로만 언급되어 위치 설명 보조 역할만 함","visit_date":"2026-05-26"}],"category":"명소","description":"오사카 우메다의 관람차로 도시 전망을 즐기며 오사카 주유패스로 무료 이용 가능 (2026년 4월까지 보수공사 중)","id":"osaka_p_3dac2a6d","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBdTFpjYYrq7EH1HM9hA9sA6rFOHA_SOz1qeL_2jRAXkl4J4gnJRus8gaulDNU7IJpIlOkXdHkZqhqF2hqkuFDIp2iCeuOhfhfC7pMn5gyE_te1l7bNwInqbwCCH49ecYgrGeAImEW4pmDq=s4800-h400","photoAttribution":{"name":"Dyah Pritadrajati","uri":"https://maps.google.com/maps/contrib/113392006939924537332"}},{"name":"소라니와 온천","lat":34.6703579,"lng":135.4595476,"formatted_address":"1-chōme-2-3 Benten, Minato Ward, Osaka, 552-0007 일본","aliases":[],"source_count_raw":2,"popularity":2,"review_needed":false,"sources":[{"blogger_id":"naver:bonniegets","source_link":"https://blog.naver.com/bonniegets/224308935350","grade":"부가","context":"간사이 조이 패스 추천 항목으로 한 문장에만 언급되어 있어 구체적 묘사 부족","visit_date":"2026-06-10"},{"blogger_id":"naver:charla1005","source_link":"https://blog.naver.com/charla1005/224314822018","grade":"부가","context":"제목에 직접 포함 + 본문 전반에 걸쳐 3회 이상 등장. 천연온천, 노천탕, 암반욕, 야외정원 등 시설 구성 설명 + 비오는 날 방문 경험 상세 묘사(야외정원 분위기, 빗소리와 함께 즐기는 노천탕의 특별함, 포토스팟 언급) + 실내 공간 존재 + 족욕 경험 + 물 온도 평가 + 입장료 예약 방법 3가지 상세 설명(클룩 2만원대, 간사이 조이패스, USJ 패키지)","visit_date":"2026-06-13"}],"category":"명소","description":"야외 정원과 온천을 갖춘 오사카 명소로, 비오는 날씨에 나무 숲 향과 함께 감성적인 분위기를 즐길 수 있음.","id":"osaka_p_eb0f3181","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCHCtYSUxY0ij0vx5qvqM_OPn_w6eW9sOOiZ9Wtf7KsUgxZxmXCk7MVK3FSmXXxVX74WtZSO52_W7BCRIRzz6fEx4Ec_B14CGF-1Q4z1JHjvr38esiod65NoozCa_DrCcef8unw3gmnwN0ecA=s4800-h400","photoAttribution":{"name":"空庭温泉 OSAKA BAY TOWER","uri":"https://maps.google.com/maps/contrib/101632060824017257983"}},{"name":"스시킨 화이티 우메다점","lat":34.703473,"lng":135.4996311,"formatted_address":"일본 〒530-0017 Osaka, Kita Ward, Kakudachō, 7, 梅田地下街２−３ Whityうめだ ノースモール1","aliases":[],"source_count_raw":2,"popularity":2,"review_needed":false,"sources":[{"blogger_id":"naver:ay5870","source_link":"https://blog.naver.com/ay5870/224293013753","grade":"부가","context":"운영시간, 예약방법, 위치 안내, 내부 분위기(우드톤, 카운터석/2인석/4인석, 네타 케이스), 메뉴 다양성(단새우, 오징어 유자된장, 참치, 게살마요, 연어, 고등어 등), 추천메뉴 3가지 상세 설명(수산물 덮밥, 우니와 연어알 모나카, 참치뱃살 마끼), 니혼슈 페어링, 자릿세 400엔, 실제 주문 후기(연어·도미·전갱이·메네기 스시, 싹눈파 스시) 등 본문 대부분에 걸쳐 구체적으로 다뤄짐","visit_date":"2026-05-22"},{"blogger_id":"naver:dbslghksl","source_link":"https://blog.naver.com/dbslghksl/224277732338","grade":"부가","context":"영업시간, 위치, 예약 필요성, 내부 구조(닷지석과 테이블), QR 주문 시스템, 와이파이, 자릿세 정보 등 상세히 기술. 메뉴 5가지 이상(광어, 연어, 새우튀김, 연근튀김, 모듬사시미5종, 장어초밥) 구체적인 맛 묘사 포함. 가격 정보(2貫99円부터, 모듬사시미 1,540엔) 제시. 전체 본문의 절반 이상이 이 식당에 대한 상세 경험담으로 구성","visit_date":"2026-05-07"}],"category":"맛집","description":"우메다역 지하상가의 현지인 맛집, 초밥 2貫 99엔부터 즐기는 가성비 좋은 스시 및 니혼슈 전문점","id":"osaka_p_568df76c","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBcd22zcl1bBOxek0XdyASWqpIQ3ynY6suQUDFVHKxMWG0AUef_N5YB1a9ud8uPIDyRqOv8a1ZPMrMm1vF6Eg90I4327i3wE4tP-ahwtHfXlSkj0-YMNhQeJIAa3ubXuZUIGKA_dq1Rg0bHinzmId2j=s4800-h400","photoAttribution":{"name":"梅田酒場 すし金 ホワイティうめだ店","uri":"https://maps.google.com/maps/contrib/101400875318949561826"}},{"name":"오사카성 공원","lat":34.6864797,"lng":135.5262114,"formatted_address":"일본 〒540-0002 Osaka, Chuo Ward, Ōsakajō, 오사카 성 공원","aliases":[],"source_count_raw":2,"popularity":2,"review_needed":false,"sources":[{"blogger_id":"naver:sunnyssam73","source_link":"https://blog.naver.com/sunnyssam73/223841011261","grade":"부가","context":"오사카성 주변 야외 공원으로 한 단락 이상 구체적으로 묘사. 공원 한 바퀴 산책 경험, 벚꽃·살구나무·매화나무·철쭉 등 꽃 종류와 특징 설명, 4월 날씨와 복장 정보 포함","visit_date":"2025-04-21"},{"blogger_id":"naver:nomu0705","source_link":"https://blog.naver.com/nomu0705/224168693654","grade":"부가","context":"위치·운영시간·입장료 명시 + 수천 그루 벚꽃 묘사 + 천수각을 배경으로 한 풍경 설명 + 티켓 구매 방법 + 산책로·돗자리 피크닉 안내 + 아침·저녁 방문 팁 + 일루미네이션 이벤트 정보 등 3단락 이상 상세 묘사","visit_date":"2026-02-03"}],"category":"명소","description":"수천 그루 벚꽃과 천수각이 어우러진 공원, 공원 입장 무료·천수각 1,200엔","id":"osaka_p_bc12ca31","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCBY3nlgvTRsEn5WfDhE988Npg8GZHS8RLl1hRW2HRav4gbX_IP5WoZwckkxAAfjxAbkVqf0QJdgYU_qdM5ValjJv9qWCIRXILa8-YP1ES58hkUOGCLIE1jwK57pqjonX9Am_PuT2ddGGB2=s4800-h400","photoAttribution":{"name":"Mayelin Werner","uri":"https://maps.google.com/maps/contrib/113544188611092552281"}},{"name":"텐진바시스지상점가","lat":34.7025467,"lng":135.5114541,"formatted_address":"三丁目, 2-chōme-3 Tenjinbashi, Kita Ward, Osaka, 530-0041 일본","aliases":[],"source_count_raw":2,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:bintorynim","source_link":"https://blog.naver.com/bintorynim/224317869037","grade":"부가","context":"본문에서 약 250자 이상 분량으로 구체적으로 다뤄짐. 일본에서 가장 긴 상점가(총 길이 약 2.6km) + 슈퍼마켓, 반찬가게, 정육점, 생활잡화점, 이자카야, 동네 식당, 병원, 약국 등 시설 구성 + 500엔 이하 저렴한 메뉴 정보 + 관광지 물가가 아닌 진짜 로컬 물가 경험 가능한 특징 설명","visit_date":"2026-06-17"}],"category":"쇼핑","description":"현지인이 즐겨 찾는 개성 있는 가게와 로컬 식당이 즐비한 오사카 북부의 전통 상점가","id":"osaka_p_c007b16a","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjB9xyO_DPLaDdNwzkIqP7S5CmZGwiT79OKulJv639j9wEgfNESlHpvmDOHvQP1O3uksxzpcgWPpv8XolD2RZd0-wQdhlrTNMuC6x2M366_GpJEsKX7kIVSeKnTnzIlVJzvxnPpOTlV47Pt7zw=s4800-h400","photoAttribution":{"name":"新藤","uri":"https://maps.google.com/maps/contrib/103158393281374859690"}},{"name":"나카노시마 공원","lat":34.6928357,"lng":135.5071229,"formatted_address":"일본 〒530-0005 Osaka, Kita Ward, Nakanoshima, 1-chōme−1 나카노시마 공원","aliases":[],"source_count_raw":2,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:barbieone","source_link":"https://blog.naver.com/barbieone/223492832539","grade":"부가","context":"위치, 장미 정원 310종류 3,700여 그루 소개, '오사카 초록 백선' 선정, 관광객이 적은 장점 등 한 단락 이상 구체적으로 묘사","visit_date":"2024-06-27"}],"category":"명소","description":"도지마강과 도사보리강 사이의 수변 공원, 310종류 3,700그루 장미 정원과 조용한 분위기가 매력","id":"osaka_p_f6821c8e","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjDJX7XmxDViUgaldLpKo4ZENDG7h-2YKzhirYvou68zXex3voDZp34v7LDh7ypBRGfizaB3hc7cXO7KjriRTq2JlxSs5Rv-OJyrXa-n90-fKyei5ca8pJ6ygIrbBF_LQaPPie_vwuv1-o9e=s4800-h400","photoAttribution":{"name":"lureo c","uri":"https://maps.google.com/maps/contrib/108077607654575379477"}},{"name":"덴덴타운","lat":34.6604299,"lng":135.5058817,"formatted_address":"4 Chome-9 Nipponbashi, Naniwa Ward, Osaka, 556-0005 일본","aliases":[],"source_count_raw":2,"popularity":2,"review_needed":false,"sources":[{"blogger_id":"naver:bintorynim","source_link":"https://blog.naver.com/bintorynim/224266126764","grade":"부가","context":"쿠로몬시장에서 '조금만 걸어가면' 위치하며 도보 이동 루트의 일부로 한 문장 언급. 본문에서 구체적 묘사 없음","visit_date":"2026-05-03"},{"blogger_id":"naver:doa_pic","source_link":"https://blog.naver.com/doa_pic/221065979534","grade":"부가","context":"츠텐카쿠에서 닛폰바시역으로 가는 동선상 언급되며 관광 경험 기술, 본문에서 구체적 묘사 있음","visit_date":"2017-08-03"}],"category":"쇼핑","description":"도톤보리·난바에서 가까운 재래시장, 신선한 해산물을 그 자리에서 구워 먹을 수 있는 쇼핑 명소","id":"osaka_p_a37340fb","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjA2Ms676n0mKIXYsw3P11OWfsKbwoIGsEodiN-ZikUuFQfANtB42TaHGLVRGQKCwKhN34Abh4DPueXj6dsnLMA21XBN_IKSiSpxv6jui14D7HzgAfCT0iXx379kyJSccj5D2mpGnPQInRqa=s4800-h400","photoAttribution":{"name":"Teruo YABUMOTO (YAB)","uri":"https://maps.google.com/maps/contrib/107624971226942841227"}},{"name":"스시 고텐고 오사카","lat":34.7054449,"lng":135.4959733,"formatted_address":"일본 〒530-0012 Osaka, Kita Ward, Shibata, 2-chōme−2−８ 幸福相互ビル 1階","aliases":[],"source_count_raw":2,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:hu027","source_link":"https://blog.naver.com/hu027/224314647338","grade":"부가","context":"가게 분위기(깔끔하고 고급스러운 분위기, 바테이블 및 4인 테이블 좌석 보유), 메뉴 정보(7,700엔~22,000엔 코스, 오마카세·단품 주문 가능, 한국어 메뉴 제공), 셰프 설명(한국어로 재료 설명), 음료(사케·소프트드링크 다양), 운영시간, 위치 정보 등 본문 전반에 걸쳐 구체적으로 다룸","visit_date":"2026-06-13"}],"category":"맛집","description":"우메다역 근처 오마카se 스시 맛집, 제철 생선의 신선함과 애피타이저부터 디저트까지 풀코스 경험","id":"osaka_p_e6a5785f","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBWrFwYAGJVAAhzEQg3-YmROyrCmLr1eSpXHXU0sXm5jpBa9OhHIMOtshDGUBaQISenOHrp03HBRa-IL7xY0Ix4WDWJvR7DBbsIpLjb1SnmLKjSQK3XayH6vl__S4aajQWlnauPiAJo4PR7F0o5UQk0=s4800-h370","photoAttribution":{"name":"鮨 五天五 OSAKA","uri":"https://maps.google.com/maps/contrib/102544864183096825652"}},{"name":"베셀인난바 (Vessel Inn Namba)","lat":34.6686548,"lng":135.4995612,"formatted_address":"2-chōme-2-18 Dōtonbori, Chuo Ward, Osaka, 542-0071 일본","aliases":[],"source_count_raw":2,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:wkwmd81","source_link":"https://blog.naver.com/wkwmd81/224309058367","grade":"부가","context":"호텔 위치, 시설, 객실 구성, 침구 품질, 어메니티, 가격대 등을 여러 단락에 걸쳐 구체적으로 묘사. 트윈룸 사이즈, 짐 보관함, 콘센트 배치, 거울 위치, 선반, 에어컨 조절 등 객실 디테일 상세 설명. 글 제목에도 직접 포함.","visit_date":"2026-06-08"}],"category":"숙소","description":"도톤보리 글리코 아저씨 앞, 난바역 인근의 합리적 가격 호텔, 맛집과 관광지 도보 접근성 우수","id":"osaka_p_ef3a155e","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAE94Y02wBxT_s9Kh_8B95dT6cWZ5h4m0PSBy_JAw1Se8Uknd1HR_CT1s4dl4G-k_dbxOLP4aiZUW1hLB1ZL9J_OpLeNgksqv0shmHPiEqRdwNIabkjVhgwKZqcwQQkuBU7wKmIdyjhM76dgsMAdQsT=s4800-h400","photoAttribution":{"name":"ベッセルインなんば","uri":"https://maps.google.com/maps/contrib/112993780966600088018"}},{"name":"온야도 노노 난바","lat":34.667985,"lng":135.506326,"formatted_address":"1-chōme-4-18 Nipponbashi, Chuo Ward, Osaka, 542-0073 일본","aliases":[],"source_count_raw":2,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:kmint515","source_link":"https://blog.naver.com/kmint515/224326890590","grade":"부가","context":"대욕장 시설 보유로 요약 섹션에서 언급되나, 본문에서 상세 묘사가 1단락 미만으로 제한적임","visit_date":"2026-06-25"}],"category":"숙소","description":"닛폰바시역 도보 1분, 다다미식 객실과 대욕장이 있는 난바 료칸형 숙소","id":"osaka_p_2cbfe558","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjChsi67ergc-ydUE6psRde8lXnfba62PE8mGwYJ4WddsgPm_N3YcoDnoOcYcrBbdULM84gSLSm1OjoDGJLE4-rZvuB53u0HuAh9eAthmUm9sKfm_1tQR2ZmXKkha5Ns2UGyrMI3pK8ppD8-=s4800-h400","photoAttribution":{"name":"御宿 野乃なんば","uri":"https://maps.google.com/maps/contrib/106735160989918703396"}},{"name":"후쿠타로 (福太郎 本店)","lat":34.6655916,"lng":135.504538,"formatted_address":"2-chōme-3-17 Sennichimae, Chuo Ward, Osaka, 542-0074 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:hn_bong","source_link":"https://blog.naver.com/hn_bong/224247093319","grade":"부가","context":"오코노미야끼 전문점으로 본문 전체에 걸쳐 상세히 다뤄짐. 위치·영업시간·웨이팅 시스템 설명, 내부 다찌석 구조와 분위기 상세 묘사(철판 조리 광경, 아늑함, 북적거리는 분위기), 메뉴 8종류 이상과 가격(1080엔~2280엔) 명시, 맛과 온도 변화 후 맛있음 평가, 좌석 간격 불편함 언급 등","visit_date":"2026-04-09"}],"category":"맛집","description":"오사카 난바의 타베로그 오코노미야끼 전문점, 현지인과 한국인 여행객 모두에게 인기 있는 웨이팅 맛집","id":"osaka_p_0920c54c","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBnNSc9YHaIDDSHDdRdkgNwKyeHN82dS2we7d2LyQB_nn-Q-1TjfRj8Eb44DtteLPrOqz78rB9gRY2Oqqn4OtJ2V1cKv8eVCl0BPvT8rYxjEc3xHMuyoqKh-0OnvvWlTTWtJVr_xti1qi5eNRu2J5eb=s4800-h400","photoAttribution":{"name":"Ky Ok","uri":"https://maps.google.com/maps/contrib/100944844576696411327"}},{"name":"호젠지요코초","lat":34.6681589,"lng":135.50267,"formatted_address":"1-chōme-1-17 Namba, Chuo Ward, Osaka, 542-0076 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:yimsswon","source_link":"https://blog.naver.com/yimsswon/224296151159","grade":"부가","context":"분위기 좋은 골목으로 유명하며, 은은한 등불과 비좁은 돌바닥 골목, 작은 이자카야와 맛집들이 모여있다는 설명. 도톤보리 거리와의 비교를 통해 조용한 분위기 강조. 위치 정보와 함께 여러 번 언급되며 본문 초반부터 중요한 배경으로 다뤄짐","visit_date":"2026-05-25"}],"category":"명소","description":"도톤보리 인근 은은한 등불의 돌바닥 골목에 위치한 로바타야키 이자카야, 숯불 향과 로컬 감성이 물씬한 곳","id":"osaka_p_420b04be","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCmFy-vqHN80lC6wsbdmAguGAxswjvIyPlML3Q8tJ4Om9CPolqW3gyXHmR3DWQcVWGu4xrgLNUFQrecLYwHbHlI0OEQpA0P1k7xvi0fYkySbJiGGO6vfRH_KgHQq1cn7M_RROIsJ2I_8wwY=s4800-h400","photoAttribution":{"name":"Roseanna Chan","uri":"https://maps.google.com/maps/contrib/116918014723631931815"}},{"name":"마루후쿠 커피 센니치마에 본점","lat":34.66762380000001,"lng":135.504198,"formatted_address":"1-chōme-9-1 Sennichimae, Chuo Ward, Osaka, 542-0074 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:yimsswon","source_link":"https://blog.naver.com/yimsswon/224096659113","grade":"부가","context":"90년 역사, 레트로한 분위기, 앤티크 소품·클래식 인테리어·고풍스러운 분위기 상세 묘사. 블랙커피 700엔·미니 푸딩 420엔 가격 정보. 커피 맛(진하고 씁쓸함)·푸딩 맛(탱글탱글함) 평가. 방문 시간대 추천(오전/낮 시간) 포함","visit_date":"2025-12-03"}],"category":"카페","description":"난바 글리코사인 근처, 90년 역사의 레트로 감성 카페로 현지인과 관광객이 함께 찾는 곳","id":"osaka_p_db8eac0f","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAyVaTo49f1-c5i-UBKnJDlM7NdD_HXc4N9YXZGbRMFk4HMaxpdmEyEpu2JeunsWQN-wFb460IRNGbt_A1ysQC2EbQF0LYchsTjzA5xjKpn92dcDBKmcABLhvfb0KvLB8C3nTUnBI8BVyJvx7Ja_AeB=s4800-h400","photoAttribution":{"name":"丸福珈琲店 千日前本店","uri":"https://maps.google.com/maps/contrib/109933662725883390098"}},{"name":"고나몬 텐고쿠","lat":34.668844,"lng":135.5032049,"formatted_address":"1-chōme-6-2 Dōtonbori, Chuo Ward, Osaka, 542-0077 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:yimsswon","source_link":"https://blog.naver.com/yimsswon/224096659113","grade":"부가","context":"킨류라멘 도톤보리점 코앞 위치. 야외 테이블에서 화려한 간판 감상 가능. 가볍게 배 채우기 좋은 장소로 한 단락에 걸쳐 묘사","visit_date":"2025-12-03"}],"category":"맛집","description":"도톤보리 중심가의 노포 감성 야외 포차, 타코야키와 쿠시카츠를 5~20분 대기로 즐기는 맛집","id":"osaka_p_a37483b6","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjB67RSJzi7wuiQHXeflkLGS9ZQVu9yW528zb38LhYbEQfk0HUdGeDKg4YDCq6IdJsJaJvqr-mDMnehuIXIKgJFSt7ZQYq6Qsz3EOZBRV4P1FSq1iqYqTPgZqnuy22-Ffbqc6-ephJVv1RkGLxLnwv0=s4800-h400","photoAttribution":{"name":"Rob Hall","uri":"https://maps.google.com/maps/contrib/115804774390050258959"}},{"name":"도톤보리 에비스 다리","lat":34.6690519,"lng":135.5012987,"formatted_address":"일본 〒542-0071 Osaka, Chuo Ward, Dōtonbori, 1-chōme−6 에비스바시 다리","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:yimsswon","source_link":"https://blog.naver.com/yimsswon/224104683150","grade":"부가","context":"본문에서 3회 이상 언급 + 선셋 풍경·네온사인·글리코 사인 등 구체적 시각 묘사, 포토스팟 정보, 낮과 밤의 차이 설명, 촬영 팁 등 약 250자 이상 상세 기술","visit_date":"2025-12-10"}],"category":"명소","description":"도톤보리의 핵심 명소, 선셋과 네온사인이 어우러진 활기찬 거리의 포토 스팟","id":"osaka_p_5465fadb","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAdkY8AkqXhPFrhK9zkKhTFALA2JAX86SjnhZvLu1CmLTcqueCw3taX5uVlminIfag5Tezb4GqO-Lyketpd4LiOpyhnuy6POm-hismRjgAB5H26VQ1TywRGNtwJvmAV8V00-k8xRuP8JCtB=s4800-h400","photoAttribution":{"name":"ひにます","uri":"https://maps.google.com/maps/contrib/107365316010283225338"}},{"name":"마트","lat":34.672257,"lng":135.496752,"formatted_address":"1-chōme-1-16 Minamihorie, Nishi Ward, Osaka, 550-0015 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:bonniegets","source_link":"https://blog.naver.com/bonniegets/224266050577","grade":"부가","context":"본문 후반부 1단락 이상에 걸쳐 구체 묘사. 소고기 구매, 도시락 선택, 김치 판매 확인 등 장보기 경험 상세 기록. 실제 구매 후 조리·섭취한 음식 평가 포함.","visit_date":"2026-04-28"}],"category":"쇼핑","description":"구로몬 시장 인근의 신선한 소고기, 도시락, 김치 등 다양한 식재료를 구매할 수 있는 대형 마트","id":"osaka_p_072be2bd","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCO_2Ci4VFqtm2n-0-rC2Lf00p3b_vbjQnapc-Ot8n-9WQnCgpuy-F3dMnTajy38xIzNOAVk3LhDUSwmRL35rdUctNCHTxcS-YMnp5SirPqVRH9BI4z-4rZitHnZOk8wTOrWrZsjv2BER8=s4800-h400","photoAttribution":{"name":"北島万乗","uri":"https://maps.google.com/maps/contrib/103045517635943454369"}},{"name":"킨류라멘","lat":34.6686694,"lng":135.5030523,"formatted_address":"1-chōme-7-26 Dōtonbori, Chuo Ward, Osaka, 542-0077 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:kongmistar","source_link":"https://blog.naver.com/kongmistar/224242132158","grade":"부가","context":"본문 전체에 걸쳐 구체적으로 다룸: 황금 용 조형물 외관 묘사, 메뉴 2가지(900엔 기본 돈코츠 vs 1200엔 차슈 버전) 설명, 주문 방식(자판기 식권 발권), 돈코츠 국물의 맛(구수하면서 깔끔한 감칠맛, 기름기 적음, 과하게 짜지 않음) 상세 묘사, 차슈의 부드러움과 깔끔한 맛 평가, 면발의 적당한 굵기와 쫄깃한 식감 묘사, 무료 셀프 토핑(부추김치, 배추김치, 다진 마늘, 고추기름) 안내. 본문에서 약 5회 이상 등장하며 한 단락 이상의 분량으로 음식과 경험에 대해 구체적으로 설명됨.","visit_date":"2026-04-06"}],"category":"맛집","description":"도톤보리의 거대한 황금 용 조형물이 인상적인 오사카 대표 라멘 맛집","id":"osaka_p_5c35f86d","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBpT7OBvksBcv1CI5Yc_ML5F76Pb0LicbI9JCw6y_Mkcb0gTrbJ8fMsDB7_r-s4IvwCWb_vBMKwNscrJ99xIjneZ41nrC2bi-2LACIjbFoyt6p1xtTMlt1FZOS1jMiMJKndnRGUU5mTFwHnLHnoIDc=s4800-h400","photoAttribution":{"name":"tanner","uri":"https://maps.google.com/maps/contrib/115072038975855150258"}},{"name":"릴로커피 킷사 (Lilo Coffee Kissa)","lat":34.6710321,"lng":135.5009583,"formatted_address":"일본 〒542-0085 Osaka, Chuo Ward, Shinsaibashisuji, 2-chōme−7−２５ 金子ビル ２階","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:kongmistar","source_link":"https://blog.naver.com/kongmistar/224277424527","grade":"부가","context":"제목에 직접 포함, 본문 전반에서 위치·분위기·인테리어(빈티지 원목 가구, 따뜻한 조명, 쇼와 시대 풍 소품)·커피 추출 기구(사이폰, 핸드드립, 에어로프레스, 에스프레소 머신) 상세 묘사, 직접 로스팅 원두 판매, 방문객 구성, 메뉴(아이스초코, 아이스크림, 시그니처 디저트) 맛 평가, 운영 정보 등 여러 단락에 걸쳐 구체적으로 다룸","visit_date":"2026-05-07"}],"category":"카페","description":"신사이바시역 도보 4분, 아케이드 골목 안 가네코빌딩 2층의 빈티지 원목 가구와 따뜻한 조명이 어우러진 일본 감성 커피 명가","id":"osaka_p_f6df9dad","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAXPfXKd0PlbQji4ENagrusRQeX9pFCMrtIvYcvyznQYIah2skw6WF7X45N9gR6lanUwt8UK08y9SUg7Rqg3xPG0O6E-jnhepWIyNnmfxWa6eYEhsqmaCW816a9GTZ6-qdpWrDtlOQBz7Zcg4epE_o=s4800-h400","photoAttribution":{"name":"リロコーヒー喫茶","uri":"https://maps.google.com/maps/contrib/105749375651492451478"}},{"name":"쿠라스시 도톤보리점","lat":34.6685366,"lng":135.5036138,"formatted_address":"일본 〒542-0071 Osaka, Chuo Ward, Dōtonbori, 1-chōme−4−２２ クロードビル 2F","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:bloomingjeju","source_link":"https://blog.naver.com/bloomingjeju/224316104585","grade":"부가","context":"본문 전체에서 주요 소재. 위치·내부 분위기·테이블 배치·대기공간 상세 묘사, 예약 방법 설명, 가챠 게임 시스템 구체적 설명, 스시 주문 방식·맛 평가·가격(5,870엔) 상세 기술, 방문 2회 경험담 포함","visit_date":"2026-06-15"}],"category":"맛집","description":"도톤보리 입구의 오사카 유명 스시 맛집, 온라인 예약 가능하고 바테이블 대기 시간 단축 가능","id":"osaka_p_28e6b6ed","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjA44-vghN9g3JWBmH7hLDWIOjocQBWNPTh80-CcMkm6dMiG_JXU2lz5hBAxV9xYAvexCgbt-0rMj5VTmOVsMaAyDiwqqsOXqDZMfvZN637-ZLFwb6y2Wk3Lc-nm3w917-uF_bS-1gxkYZB2=s4800-h400","photoAttribution":{"name":"くら寿司 グローバル旗艦店 道頓堀","uri":"https://maps.google.com/maps/contrib/103096803357123457360"}},{"name":"하브스 다이마루 우메다점","lat":34.7013439,"lng":135.4960878,"formatted_address":"일본 〒530-0001 Osaka, 北区Kita Ward, Umeda, 3-chōme−1−１ 大丸梅田店 6F","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:bloomingjeju","source_link":"https://blog.naver.com/bloomingjeju/224175947064","grade":"부가","context":"크레이프로 유명한 오사카 카페로, 내부 공간·테이블 간격·웨이팅 시스템·메뉴 구성(차, 커피, 케이크, 런치 세트)·시그니처 메뉴인 밀 크레이프·다양한 케이크 라인업(레몬 케이크, 과일 케이크, 체리치즈, 그린티무스, 바나나크림파이, 치즈케이크, 밀크티케이크, 몽블랑)·방문 경험·음료(호지차, 우유)·밀 크레이프의 맛과 식감 등이 본문 전반에 걸쳐 약 2천자 이상 구체적으로 묘사됨. 제목에도 직접 포함됨.","visit_date":"2026-02-08"}],"category":"카페","description":"우메다 다이마루 백화점 6층의 크레이프 전문 카페, 부드러운 식감의 디저트가 특징","id":"osaka_p_ac7dcd45","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBYlDC5w0LEGfaUd4luYqlL617G9AWGfoAxJoxf_7CmKh0H51K7UAjHD3kANto76sH0CvhxnRXzxjLSPYqcxH6FSseOtAn78ss1b1VSefplSd-KJcNKZI5z5s4izKMj6MKblK-D_f9ZyZxh=s4800-h400","photoAttribution":{"name":"cqaec chiu","uri":"https://maps.google.com/maps/contrib/101599222904314476980"}},{"name":"에비스초 역(에비스초)","lat":34.6544415,"lng":135.5051564,"formatted_address":"일본 〒556-0003 Osaka, Naniwa Ward, 恵美須町駅","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:bloomingjeju","source_link":"https://blog.naver.com/bloomingjeju/224217093461","grade":"부가","context":"한카이전차의 탑승역으로 지하철역 같은 외관, 보도블록 폭이 좁은 특징, 정차역의 다양성에 대해 1단락 분량 묘사","visit_date":"2026-03-15"}],"category":"기타","description":"츠텐가쿠 전망대 인근의 노면 트램 승강장, 오사카 유일의 한카이 전차를 타며 도시 풍경을 감상할 수 있는 이색 체험지","id":"osaka_p_870514d2","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCAj7JUk2BqcFu0numKj5_ugGq5I-DqE3FeCXGqHA8EASdgM3JSSRq35UJrkPHSHgVQEBo2S_1ZCwYzsRTvBupt_B9bWKlo4VqJs11MsbxT3g7s_1g-D1Wt-pOXf2mQumtiL1fF13fYdb4=s4800-h400","photoAttribution":{"name":"スタバカ（SUTABAKA）","uri":"https://maps.google.com/maps/contrib/107705833309561868785"}},{"name":"화이티 우메다","lat":34.7029675,"lng":135.4995272,"formatted_address":"일본 〒530-0018 Osaka, Kita Ward, Komatsubarachō, 7 梅田地下街 4-2","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:ay5870","source_link":"https://blog.naver.com/ay5870/224293013753","grade":"부가","context":"우메다역의 지하쇼핑몰 내부 위치로 언급, 스시킨 찾아가는 방법과 관련하여 약 100자 이상에 걸쳐 묘사됨(계단 위치, 좌우 방향 안내 등)","visit_date":"2026-05-22"}],"category":"기타","description":"우메다역 지하상가 화이티 우메다에 위치한 스시 맛집, 신선한 초밥과 다양한 니혼슈를 가성비 있게 즐길 수 있는 현지인 추천 식당","id":"osaka_p_cef4951c","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjDn_wJ4q2bTYvuMGTiMdkSgSq_mRDTTpr8qGePeyoGe4I_LX5WkmZRHuogPiB5GKXrthTNOuJbdN7fFKchBZm4UPBDBrN8uXav99ntmSZgx6j8AtuZXztJJoFOmGq6csp6bt8Qe-Kh5mrU=s4800-h400","photoAttribution":{"name":"maruyo japan","uri":"https://maps.google.com/maps/contrib/112049955971247572199"}},{"name":"whitebird","lat":34.698407,"lng":135.501753,"formatted_address":"102 2-chōme-1-12 Sonezaki, Kita Ward, Osaka, 530-0057 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:wlsgml850","source_link":"https://blog.naver.com/wlsgml850/223958428117","grade":"부가","context":"본문 전체에서 상세히 다룬 카페. 위치·영업시간·내부 아담한 규모·메뉴 종류(핸드드립 커피, 푸딩, 크림소다, 케이크, 파르페, 티라미수 커피 등)·가격(푸딩 700엔, 커피 700엔, 쿠키/브라우니 300엔)·마차 레몬 푸딩 900엔·분위기(조용함, 어둡고 안정감 있음)·푸딩 맛과 토핑(카라멜 소스, 크림, 프레츨) 등 5개 섹션에 걸쳐 구체적으로 묘사. 제목에도 직접 포함됨.","visit_date":"2025-08-18"}],"category":"카페","description":"우메다역 도보 7분, 카라멜 소스와 프레츨을 올린 푸딩(700엔)이 특징인 조용한 카페","id":"osaka_p_9b6d2ff9","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjA5zP7sJF-okBGkFECu0CFiBVQnoivT9v4tuKGgxEHHtrjnfOpo7frF1ycKSHyDc8pdRMnGsPj2Gwv_XUGsYk-IguIl0OVHqnTbQKfiola1nJql7HAOi_ptVkTP3sL0Qp8skEdtjvU8lDDEZDgsVI6D=s4800-h400","photoAttribution":{"name":"m_tokyo_gourmet","uri":"https://maps.google.com/maps/contrib/105656394798984928845"}},{"name":"돈키호테 관람차","lat":34.6692407,"lng":135.5027407,"formatted_address":"7-13 Souemonchō, Chuo Ward, Osaka, 542-0084 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:wlsgml850","source_link":"https://blog.naver.com/wlsgml850/222762934731","grade":"부가","context":"재운행 시기 방문, 관람차 탑승 경험 및 근처 풍경 감상, 야경 평가, 관람차 운행 중 덜컹거림으로 인한 아찔함 묘사, 관람차 이용 후 돈키호테 쇼핑 활동 및 가격대 평가","visit_date":"2022-06-07"}],"category":"명소","description":"도톤보리 돈키호테 건물 위의 관람차, 천천히 회전하며 근처 야경을 감상할 수 있는 명소","id":"osaka_p_737848ba","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjDvDb9IfY3ZPhoIgaoBIOudoSj8jgIV5F5HIlcw8K9ypbLzJ7iKdMg7vPtJ3ANrxnC5XNFJaDIwNuC0cEw3x63na1Uw6BKb1k_Y12rDQW75DyOYXNkItsrPta4NvXGK78nsk3ACabv-RwwF_A=s4800-h400","photoAttribution":{"name":"松田栄二","uri":"https://maps.google.com/maps/contrib/116692540664820674017"}},{"name":"우오토요","lat":34.6645257,"lng":135.5067158,"formatted_address":"2-chōme-11-21 Nipponbashi, Chuo Ward, Osaka, 542-0073 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:nicenomo","source_link":"https://blog.naver.com/nicenomo/224259371218","grade":"부가","context":"한 단락 이상에 걸쳐 구체적으로 묘사 + 70년 내공의 장어구이 전문점 + 가격 정보(반 마리 2,500엔, 한 마리 5,000엔) + 메뉴(민물장어 덮밥, 관자구이) + 주인 할머니의 숯불 구이 퍼포먼스 + 맛 평가('겉바속촉') + 웨이팅 팁 + 테이크아웃 후기","visit_date":"2026-04-21"}],"category":"맛집","description":"쿠로몬 시장 니폰바시역 근처, 70년 숯불 향이 감도는 장어구이 전문점, 가성비 좋음","id":"osaka_p_227ccddb","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjDp1GozxbzERK_7fJPV3R3UCsC6-6MD7HW4XzcgYVyOYPXuTqHOLP6KSpxb_m7XTDaUo9G6eqjYL_3j0tnyNekMT2HkFy-A56cbd1dF-ajgmuJBT31HfaVF2FkzADnVkhisIAivRF7YEGRW=s4800-h400","photoAttribution":{"name":"じゅんさん","uri":"https://maps.google.com/maps/contrib/113001555543896474883"}},{"name":"글리코상","lat":34.6689339,"lng":135.5010679,"formatted_address":"1-chōme-10-3 Dōtonbori, Chuo Ward, Osaka, 542-0071 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:sunnyssam73","source_link":"https://blog.naver.com/sunnyssam73/224161728971","grade":"부가","context":"제목에 직접 포함 + 본문에서 3회 이상 등장. 도톤보리 여행의 상징, 에비스바시 다리 위의 포토스팟, 찾기 쉬운 위치 등으로 묘사됨","visit_date":"2026-01-27"}],"category":"명소","description":"도톤보리 강변의 화려한 간판과 야경이 어우러진 오사카 대표 관광지, 쇼핑과 산책을 동시에 즐길 수 있는 명소","id":"osaka_p_d31cc5b6","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjD-OjW9AesmJRnBn3Tg6wfxeLB8DkWEYQ80TtZnrpADUUlAfO-F5Hgcv7-A8ag9N7P9j_VmsaFa5Y0GYvSqX7NDuzaIv9I8p1HYGKieeJ9pZmUL52tASlECm6CKssMvssjqqV6NNrkLzSzV=s4800-h400","photoAttribution":{"name":"Chee Yoong Lo","uri":"https://maps.google.com/maps/contrib/118031861012553698900"}},{"name":"린쿠 프리미엄 아울렛","lat":34.4064643,"lng":135.2954403,"formatted_address":"3-28 Rinkūōraiminami, Izumisano, Osaka 598-8508 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:sunnyssam73","source_link":"https://blog.naver.com/sunnyssam73/224206331939","grade":"부가","context":"약 250개 브랜드 매장, 나이키·아디다스·코치·마이클코어스·폴로 등 글로벌 브랜드 쇼핑, 맛집·카페 다수, 리조트 분위기 조성, 포토존 마련, 간사이공항에서 한 정거장 거리 등 여러 단락에 걸쳐 상세히 묘사","visit_date":"2026-03-06"}],"category":"쇼핑","description":"간사이공항 근처 린쿠 프리미엄 아울렛, 쇼핑과 대관람차, 대교 풍경의 해변 산책을 한 곳에서 즐기는 대규모 관광지","id":"osaka_p_2d0b6e9f","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAVhY33flIzxibCQn052Qjunq-dQPrmgUZGwQeTwsFnUtIxY2cpI9KvlKeBC23eJz9mn1WvO3WevEkWOc4DF5dDwkVbTsUeNHuoyZGPyR4yNHaS3ZMXgMR7ZCBvrzEFzO6iY6Ou21_vCam7=s4800-h400","photoAttribution":{"name":"りんくうプレミアム・アウトレット","uri":"https://maps.google.com/maps/contrib/108488500125301942733"}},{"name":"HOTEL FORZA OSAKA KITAHAMA","lat":34.690275,"lng":135.5061942,"formatted_address":"2-chōme-2-21 Imabashi, Chuo Ward, Osaka, 541-0042 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:bintorynim","source_link":"https://blog.naver.com/bintorynim/224208118552","grade":"부가","context":"호텔 이름이 제목과 본문에 반복 등장(5회 이상). 위치, 주소, 전화, 예약 정보, 객실 수(236개, 10가지 타입), 편의시설(무료 커피 자판기, 제빙기, 물품 대여 등), 체크인/아웃 시간, 접근성(지하철역까지 도보 1분, 우메다/난바/교토까지 접근성) 등 상세히 묘사됨","visit_date":"2026-03-08"}],"category":"숙소","description":"난바·우메다 사이 조용한 키타하마 카페거리의 가성비 호텔, 비즈니스 지구의 세련된 분위기","id":"osaka_p_eb3b338e","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAtR4bmiPIspTxjB12N8KX9p1_I6A61q_wBWvZdLoWjgA7bIrplYK5fnZZteikRZhLq0nq_c8kqUIpiq7nKcCu1ZGDy93OhKUlFkqe2wEAwfiVC1HZTLdh5qmuIG5Hfp09ZgC1lsQqSHflF=s4800-h400","photoAttribution":{"name":"ホテルフォルツァ大阪北浜","uri":"https://maps.google.com/maps/contrib/100750670154794748292"}},{"name":"야키니쿠 에이토","lat":34.7074251,"lng":135.4989189,"formatted_address":"3F, 14-15 Chayamachi, Kita Ward, Osaka, 530-0013 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:rdal89","source_link":"https://blog.naver.com/rdal89/224273148895","grade":"부가","context":"본문에서 주요 주제로 다룬 식당. 분위기 묘사(깔끔하고 고급스러운 느낌, 테이블 간 넉넉한 배치, 어두운 톤 인테리어), 메뉴 상세 설명(5,980엔 타베호다이 코스, 우설·와규·고기 초밥 포함), 고기 퀄리티 평가(부드러운 고기, 좋은 마블링), 운영시간·가격정보·예약방법·위치정보 등 다각도로 1단락 이상 구체적으로 다룸","visit_date":"2026-05-08"}],"category":"맛집","description":"우메다 한큐백화점 인근의 야키니쿠 맛집, 마블링 좋은 고기를 직접 구워 먹는 재미와 합리적인 가격대가 매력","id":"osaka_p_4a6dfaa5","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBpfw96OjEFaCVpCBO8nMtTgYip2ytnXTw9o1JI6-fLI9MF4SBKNn1y2uZmyRj8f9gKvRaVrohFuPLnRcRf-Uk5rxsH8QLqGKUgGV8IpwVJAVtxqki9zYul1zQDTu3wOheyVvjBWgi0Z6k=s4800-h400","photoAttribution":{"name":"大阪焼肉 食べ放題 焼肉エイト梅田茶屋町店","uri":"https://maps.google.com/maps/contrib/101543187264358121878"}},{"name":"우쵸텐 사카바 마츠리 우메다점","lat":34.7039063,"lng":135.5006384,"formatted_address":"일본 〒530-0017 Osaka, Kita Ward, Kakudachō, 5−１ Umedarakutenchi Building, B1F","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:hu027","source_link":"https://blog.naver.com/hu027/224292302652","grade":"부가","context":"제목에 직접 포함 + 본문 전반에 걸쳐 반복 언급(5회 이상) + 위치·운영시간·예약 정보 + 가게 분위기 상세 묘사(현지인 회식 장소, 다양한 좌석·메인홀·프라이빗룸 구성, 사케 50개 이상 보유) + 메뉴 특징(다양한 해산물·전골·튀김, 자릿게 550엔 무한 오뎅, 노미호다이 무한 음료) + 방문 후기","visit_date":"2026-05-21"}],"category":"맛집","description":"우메다역 근처 분위기 좋은 이자카야, 550엔 무한 오뎅과 수십 가지 사케·노미호다이로 즐기는 오사카 현지인 맛집","id":"osaka_p_8fb24137","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCt0r0yjm7HgWp7l7VOmAsvO6b7r0YJ7HzAh3cgh3_z3a6sXb6aSdusfeigg2v0EmTthxllDpFtqoSogtcP0vi7DrwzEt0Ve8vHf6MaKfrzfrvYtEs7fSBVIfV2z2BBIhBB-pBnOy2TYLtpEIJ06Yb-=s4800-h400","photoAttribution":{"name":"魚頂天酒場 まつり 梅田店","uri":"https://maps.google.com/maps/contrib/107381369913484581185"}},{"name":"파블로(PABLO) 신사이바시 본점","lat":34.671871,"lng":135.501195,"formatted_address":"일본 〒542-0085 Osaka, Chuo Ward, Shinsaibashisuji, 2-chōme−8−１ 心斎橋ゼロワンビル1F","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:projsh77","source_link":"https://blog.naver.com/projsh77/224270509622","grade":"부가","context":"매장 위치, 분위기, 메뉴(플레인 치즈 타르트, 브륄레 치즈 타르트, 미니 치즈 타르트 등), 맛과 식감에 대한 상세한 묘사. 본문 대부분을 차지하며 운영시간, 주소, 연락처 등 기본정보와 함께 입장 경험, 매장 인테리어(우드톤, 세련된 분위기), 테이크아웃 형식, 직원의 준비 과정, 시식 후기(타르트지의 바삭함, 치즈 필링의 쥬시함, 고소한 풍미 등) 포함","visit_date":"2026-04-30"}],"category":"카페","description":"신사이바시 쇼핑 거리의 타르트 전문 카페, 오사카 대표 디저트 맛집","id":"osaka_p_a003681d","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjA7DvqtU7cLMBu5FNn0UpGsuEkRKlWItDVwLsUmNHcOjZmsYllHzSTIN0RZF_dYyRgEY6AeS7nv50yM3hLx4xsGxc_ABLhO_sVY4LHnwzgvvXi3Gn5kUhqqIZPuwOTN_PsXV_E4F9ETmgR9=s4800-h397","photoAttribution":{"name":"焼きたてチーズタルト専門店PABLO心斎橋本店","uri":"https://maps.google.com/maps/contrib/113124004517403268191"}},{"name":"야키니쿠 고리짱","lat":34.7037239,"lng":135.5032994,"formatted_address":"일본 〒530-0027 Osaka, Kita Ward, Dōyamachō, 8−２１ 石本ビル B1","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:projsh77","source_link":"https://blog.naver.com/projsh77/224252140148","grade":"부가","context":"매장 위치, 예약 방법, 매장 분위기(공간 활용·조명·인테리어·테이블 구성), 메뉴 소개(야끼니꾸·타다키·카레), QR 주문 시스템, 주문 메뉴(소금 우설과 파절이·특선 등심·된장 우설·우설 타다키·생맥주), 음식 조리 과정 및 맛 평가에 걸쳐 5개 섹션 이상으로 구체적으로 다뤄짐","visit_date":"2026-04-14"}],"category":"맛집","description":"신사이바시역 인근 모던한 야키니쿠 맛집, 예약 필수·유명인 사인이 가득한 활기찬 분위기","id":"osaka_p_be02a9da","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjB7latiMLhCITXzhsPtufFFr_hr3KyPaQJnojBOVRbzd_pikLrC8ciZIjKdC7jB_lAkGz7tmLOse_S4-b1uNEjRiXopNB6RgStq6DW6YLu4FIlqr7ZeGxovbWlMePmsDdg5FgcjPRSPojcU=s4800-h400","photoAttribution":{"name":"黒毛和牛タンとハラミ焼肉ごりちゃん梅田本店","uri":"https://maps.google.com/maps/contrib/113471014591915786554"}},{"name":"사카나야 메노지","lat":34.70254200000001,"lng":135.5021224,"formatted_address":"일본 〒530-0027 Osaka, Kita Ward, Dōyamachō, 4−１２ Shirobasha Bld. Part 1, B1F","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:plesure1014","source_link":"https://blog.naver.com/plesure1014/224319070603","grade":"부가","context":"제목에 직접 포함 + 본문 전체에서 5회 이상 언급. 위치·영업시간·예약방법·내부 구조·분위기·메뉴(게 스키야키, 게회, 츠쿠네, 왕새우 소금구이, 문어 튀김 등)·가격(노미호다이 1500엔, 각 메뉴 363~3696엔)·방문 경험(웨이팅, 저녁 8시 만석 등) 상세 묘사","visit_date":"2026-06-17"}],"category":"맛집","description":"우메다 히가시도리 상점가의 현지인 이자카야, 부담 없는 가격에 신선한 해산물 요리를 즐길 수 있는 가성비 명소","id":"osaka_p_611e30b7","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBZbMvVatelr_ubaqc9xvsbEMJFOkPutgqzEiWDuaX-aIqtO6B1iF3W9OZQX1vaxSMIvnKT2ia9Ws26DbGb6IaVVTQ3yMY6CNRYgXnLFsuFSBIsjS25Ki5uiOFKmSTAh7fXS7OAFv0HhKKT=s4800-h400","photoAttribution":{"name":"魚屋 めのじ 梅田店","uri":"https://maps.google.com/maps/contrib/110190107538652801485"}},{"name":"우메다 히가시도리 상점가","lat":34.7026039,"lng":135.4998631,"formatted_address":"3 Komatsubaracho, Kita Ward, Osaka, 530-0018 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:plesure1014","source_link":"https://blog.naver.com/plesure1014/224319070603","grade":"부가","context":"본문에서 2회 이상 언급. 사카나야 메노지가 위치한 장소로 '퇴근 후 현지인들이 모여든다는' 특징과 '로컬 감성 물씬 풍기는' 분위기에 대해 약 100자 이상 구체적으로 묘사","visit_date":"2026-06-17"}],"category":"쇼핑","description":"우메다 현지인 거리의 가성비 이자카야, 부담 없는 가격에 신선한 해산물 요리를 즐길 수 있는 맛집","id":"osaka_p_47d72225","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBUYDG4QzdRe2dNjmPRBPSAfZHGIjLi3-u8qdSlu6VJt-K-1bxVhjyBk2Z_idmOto-xF_I7a1hDlmustfFMMBslcRkyUZa45TqdY5EY5RRyWKxQOBTt5cIsnOvdAPfcbXmtQ2xVwudJ25kB=s4800-h400","photoAttribution":{"name":"SuzanoSho","uri":"https://maps.google.com/maps/contrib/116362549753445993101"}},{"name":"호젠지 요코초","lat":34.6680372,"lng":135.5027967,"formatted_address":"1-chōme-1-5 Namba, Chuo Ward, Osaka, 542-0076 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:dbslghksl","source_link":"https://blog.naver.com/dbslghksl/224321268165","grade":"부가","context":"한 단락 이상에 걸쳐 위치 설명, 역사(옛날 참배객들의 노점을 맛집거리로 변모), 건축 특징(옛 일본 가옥들이 줄지어져 있음, 술집들이 이어져 있음) 등 구체적으로 묘사됨. 또한 방문한 로바타야키 미즈카케차야가 이 골목에 위치한다는 설명으로 여러 차례 언급됨","visit_date":"2026-06-19"}],"category":"명소","description":"난바와 도톤보리 중간의 호젠지 신사 인근, 옛 일본 가옥이 줄지어 있는 이자카야 골목","id":"osaka_p_0dbceb50","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCFUI22WczbNebBPLhfwmrjg8DgMckLW6tCTIllsjpTsg7VtX7tl2jKTqt85aHt0UwfuhcNJnty_IaSpoSpXYakVfXbtV5mVT2oPTksWlvLNy90C3X9XKJidSgicY01Itb9Gz1t_NZJeFVv=s4800-h400","photoAttribution":{"name":"焼肉 侘び寂び 法善寺横丁本店","uri":"https://maps.google.com/maps/contrib/112290756684583403318"}},{"name":"하브스 신사이바시","lat":34.6738473,"lng":135.5009574,"formatted_address":"일본 〒542-0085 Osaka, Chuo Ward, Shinsaibashisuji, 1-chōme−8−３ 心斎橋パルコ ３F","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:wkwmd81","source_link":"https://blog.naver.com/wkwmd81/224125229607","grade":"부가","context":"위치(파르코 백화점 3층), 운영시간(11:00~20:00), 대기 상황, 매장 내부 구조, 주문 프로세스, 메뉴(밀 크레이프 케이크 1,050엔, 딸기 케이크 1,050엔, 마론 타르트 930엔, 커피 700엔 등), 크레이프 케이크의 맛·구성(딸기 2겹, 키위, 멜론, 바나나)·크림의 식감, 2016년 가격과의 비교, 최종 결제금액(1,750엔), 1인 1음료 정책 등 다양한 방문 경험에 대한 구체적 묘사","visit_date":"2025-12-28"}],"category":"카페","description":"신사이바시 파르코 백화점 3층, 부드러운 크림과 신선한 과일이 어우러진 크레이프 카페","id":"osaka_p_a0a4282a","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjC4-kETQ79gmQLhKLd4Y3jrtNwagBh4kaYvHtQKaR62pVs0dJ0zCoEF9kBMrOVgeDaHLU6Qhr8Vvta8uTh7BxYVrc6v0pic-yQsLDg8UShf8faKj7_iTItjcuANIUX3-fgfT1pYk-XHCPOW4A=s4800-h400","photoAttribution":{"name":"Berry Chou","uri":"https://maps.google.com/maps/contrib/110177281162316470379"}},{"name":"킨테츠백화점","lat":34.6654055,"lng":135.5196243,"formatted_address":"6-chōme-1-55 Uehonmachi, Tennoji Ward, Osaka, 543-8543 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:wkwmd81","source_link":"https://blog.naver.com/wkwmd81/220873495357","grade":"부가","context":"아베노 하루카스 전망대가 같은 건물임을 설명하는 위치 정보로만 언급되어 추출 대상 아님","visit_date":"2016-12-01"}],"category":"쇼핑","description":"오사카 최고층 300m 전망대, 킨테츠백화점 내 위치, 성인 1,500엔으로 도시 야경 감상","id":"osaka_p_0b5303a8","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjD9OA7QXOwNkUsVCOEMEAzZOvQ75UeaoJmSmwdPdhs5DHycXMz1GGpVrHLCtiRtIr2xamPTNxmDf85ye20nnRuRi6rhwtr30T3HImYcmRnky-5uGXIs8SThM5nU810L7zK3YjssDJWXHHIq23-DSIpx=s4800-h400","photoAttribution":{"name":"hiro","uri":"https://maps.google.com/maps/contrib/111327956304456162645"}},{"name":"그릴이진칸 오사카역전제3빌딩점","lat":34.6986015,"lng":135.4991003,"formatted_address":"大阪市北区梅田１丁目１−３ 大阪駅前第3ビル, 2号, 地下1階52, 1-chōme-1 Umeda, Kita Ward, Osaka, 530-0001 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:ydyd2009_","source_link":"https://blog.naver.com/ydyd2009_/224286358362","grade":"부가","context":"비프 히레카츠와 특제 소고기 조림 2개 메뉴 상세 묘사 + 음식의 맛·식감·온도 설명 + 쇼와 시대 분위기 묘사 + 직원 서비스와 맥주 거품 조절 전문성 평가 + 가성비 언급","visit_date":"2026-05-21"}],"category":"맛집","description":"오사카역 인근 빌딩 지하의 레트로한 분위기에서 가성비 좋은 경양식을 즐기는 현지인 맛집","id":"osaka_p_252a3b78","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjDYa60T8AEghWpMdES7O0j-7PiAEoHc925sp_m7P4noF0KyA9axnJxdctTmNoiO-RGngW8PsxwSDIHghL90ob9VjklvWocnOw6ApPMK87K3l0MRBWfh-Rj6Vto-03xirSq6hiqIY1gS1rzt=s4800-h400","photoAttribution":{"name":"グリル異人館 大阪駅前第3ビル","uri":"https://maps.google.com/maps/contrib/114338150121346025746"}},{"name":"스키야키 샤브샤브 츠카다 킷테오사카점","lat":34.7006219,"lng":135.4941733,"formatted_address":"일본 〒530-0001 Osaka, Kita Ward, Umeda, 3-chōme−2−２ KITTE大阪 5F","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:ydyd2009_","source_link":"https://blog.naver.com/ydyd2009_/224276732633","grade":"부가","context":"위치·영업시간·접근성 명시 + 메뉴 가격(점심 3~4천 엔) + 고기 마블링·간장 소스·달걀물 식감 + 배추·버섯 묘사 + 디저트 평가 + 면 요리 식감 + 매장 분위기(차분하고 고급스러움) + 창가 뷰 + 오픈 키친 + 직원 친절도 평가. 총 1단락 이상 구체적 묘사","visit_date":"2026-05-08"}],"category":"맛집","description":"오사카 역 직결 KITTE 건물의 스키야키 전문점, 점심 3~4천 엔대 가성비 런치와 신선한 와규의 마블링이 일품","id":"osaka_p_694900dc","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCOrK9yy2MN2Pu2-KJb5gGdukKFLrQAzqg9Hau9FGczUtDarsJAKoRpA6OWmz6KQrvf4hMR5dYe5RXswuxOHgsYJoe187IfIt99mXx7JOnk9hqgOZ2FOOd3jkMPG44B9hgVozHCAhYc5Ru2=s4800-h400","photoAttribution":{"name":"すき焼 しゃぶしゃぶつかだ KITTE大阪","uri":"https://maps.google.com/maps/contrib/104693294849506728654"}},{"name":"쿠시카츠 다루마 신세카이 총본점","lat":34.6515704,"lng":135.5062032,"formatted_address":"2-chōme-3-9 Ebisuhigashi, Naniwa Ward, Osaka, 556-0002 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:ydyd2009_","source_link":"https://blog.naver.com/ydyd2009_/224312857823","grade":"부가","context":"위치, 영업시간 정보 제시. 샛노란 간판, 노란 조형물 입구 등 외관 묘사. 오사카 여행 중 줄이 길게 늘어선 인기 장소임을 언급. 메뉴 가격(꼬치류 100엔대부터) 소개. 생맥주 필수 주문 정보 제공. 본문 제목에 직접 포함된 장소.","visit_date":"2026-06-17"}],"category":"맛집","description":"신세카이 거리의 샛노란 간판 아래, 100엔대 꼬치튀김과 생맥주를 즐기는 정겨운 로컬 맛집","id":"osaka_p_c1b483d9","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAjlDWqlwOiEoo1mPO_Vucl67rvbKdDPx9_0VNdhOVuu3tqo1b2lcxECH6untFCScmQxu_wu8lbUZkiRgVHnjV_EVB9D9-ujrennlHqcALQG9_5u7tKR40OlBXWhCjZhijJOyBajpvrHzj4xzahvrkG=s4800-h400","photoAttribution":{"name":"串かつだるま 新世界総本店","uri":"https://maps.google.com/maps/contrib/112456450695199420254"}},{"name":"보테쥬 본점","lat":34.6688284,"lng":135.5017622,"formatted_address":"일본 〒542-0071 Osaka, Chuo Ward, Dōtonbori, 1-chōme−6−１５ Comradeドウトンビル 2F","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:kcwcw","source_link":"https://blog.naver.com/kcwcw/224295266783","grade":"부가","context":"주소, 영업시간 명시 + 1946년부터 80년 역사 설명 + 마요네즈 개발 기여 설명 + 메뉴(오코노미야끼, 야끼소바, 모던야끼 등) 상세 묘사 + 음료(생맥주, 야마자키 하이볼, 히아시아메) 맛 평가 + 믹스 야키소바와 모던야끼의 식감·맛·소스 밸런스에 대한 상세한 후기 + 웨이팅 정보 + 한국인 직원 상주 안내","visit_date":"2026-05-24"}],"category":"맛집","description":"도톤보리 글리코상 근처 도보 3분, 오전 11시부터 새벽 1시까지 운영하는 오코노미야끼 전문점","id":"osaka_p_eb6e34e0","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCwFoPlevCiI5rNHt7S4IvcE_36NUD48oybDBf2wTkAdHRuK7WERzkz0SEL8XlFh1VM7EYP0f5me54ib05FVCRxoLFkR_lfE92gKlv92V9DHoXZc-f59kAgYIfiYTTGu27buj5lrZsisTuF=s4800-h400","photoAttribution":{"name":"大阪ぼてぢゅう 本店","uri":"https://maps.google.com/maps/contrib/116427789330391520093"}},{"name":"히노데 호텔 닛폰바시","lat":34.6547847,"lng":135.5047941,"formatted_address":"1-chōme-2-10 Ebisunishi, Naniwa Ward, Osaka, 556-0003 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:kcwcw","source_link":"https://blog.naver.com/kcwcw/223942901107","grade":"부가","context":"대욕장, 해피아워 맥주 무한리필, 라면 제공 등 구체적 서비스 묘사. 유니버셜 스튜디오 접근성(30분), 신세카이 시장 인접, 우마이봉샵 위치 언급 등 한 단락 이상에 걸쳐 상세히 다룸","visit_date":"2025-07-22"}],"category":"숙소","description":"난바에서 도보 20분 거리, 대욕장·해피아워 맥주 무한리filling·라면 제공 및 신세카이 시장 인접한 가성비 호텔","id":"osaka_p_4041bb63","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBmFDyN3XxrFxx6u1hbKrR-FNoFIdzH1atYrwvGDVCg9yxRzaCRwvg0pnHMqA9k3RrwTSk-OQjmFSJttfwJhgCeMS8DCBaXpXykT9IDR79unz28qRJTdBdQIM8slHraR_3guWNuPFQO88F8Lg=s4800-h400","photoAttribution":{"name":"Osaka Hinode Hotel Nipponbashi","uri":"https://maps.google.com/maps/contrib/108953616907553376594"}},{"name":"신세카이 시장","lat":34.6536555,"lng":135.5056051,"formatted_address":"1-chōme-21-12 Ebisuhigashi, Naniwa Ward, Osaka, 556-0002 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:kcwcw","source_link":"https://blog.naver.com/kcwcw/223942901107","grade":"부가","context":"히노데 호텔 닛폰바시 바로 앞에 위치, 맛있는 일본 음식과 쿠시카츠를 저렴하게 먹을 수 있는 장소로 구체적 설명","visit_date":"2025-07-22"}],"category":"쇼핑","description":"신세카이 시장 인근의 저렴한 쿠시카츠와 일본 음식을 즐길 수 있는 오사카의 핫플레이스","id":"osaka_p_656b33e7","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAC-xmdNaBsYe7RhGk9W_rqYN32k_JZMagLTcs_bW1dCBjyBSkpwBTh_FNtBbihSexZSLOS4miFmpJKvTaeaEyQCOFlA-t9WCZXsdMjBMzs7UL3PnlD5LJeGrPbGr0v7bXqIg8EhU9dYqSBmg=s4800-h400","photoAttribution":{"name":"Fennie Leong","uri":"https://maps.google.com/maps/contrib/101095644616576349135"}},{"name":"규카츠 모토무라 난바점","lat":34.666617,"lng":135.5019741,"formatted_address":"일본 〒542-0076 Osaka, Chuo Ward, Namba, 3-chōme−3−1 スガタビル B1F","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:lazynana1","source_link":"https://blog.naver.com/lazynana1/224317475824","grade":"부가","context":"제목에 직접 포함되었으며, 본문 전체에서 5회 이상 반복 언급. 위치(지하), 영업시간(11:00~22:00), 웨이팅 시간대별 정보(점심 11:30~13:30, 저녁 18:00~20:00 혼잡), 추천 방문시간(15:00~17:00), 대표메뉴(규카츠 정식 3가지 사이즈), 메뉴 구성(규카츠+밥+된장국+양배추), 맛평가(육즙 가득한 규카츠), 곁들임(명란, 모찌, 데리야끼 소스, 소금), 직원 대응(한국어·영어 가능), 가격대 평가, 내부 청결도, 회전율 등 다양한 측면에서 약 1000자 이상 상세히 묘사됨","visit_date":"2026-06-16"}],"category":"맛집","description":"난바·도톤보리 지하에 위치한 규카츠 전문점, 일본 현지인과 여행객이 웨이팅을 감수할 정도로 인기","id":"osaka_p_41e04725","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAZunnyBGy9eySP7QS0CSeels6HkZFqBJZSoMMm0oXo-uhC9t17GleCz16AIUlZ9H8H7Xu7WqkvV3RJx64i3LUb0Sgw0Bc-Xc7jVMcpRNc22z08RP-tHytiOSVAopfREiXgd6vjjCpA_L4Ynr-33kg-=s4800-h400","photoAttribution":{"name":"Cheuk Ho","uri":"https://maps.google.com/maps/contrib/114409328859604058433"}},{"name":"오사카 시립 주택박물관","lat":34.71034059999999,"lng":135.5113276,"formatted_address":"일본 〒530-0041 Osaka, Kita Ward, Tenjinbashi, 6-chōme−4−２０ 大阪市立住まい情報センタービル 8F","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:sujin0708","source_link":"https://blog.naver.com/sujin0708/224327219545","grade":"부가","context":"8층 위치, 주유패스 무료입장(원가 600엔), 에도시대 거리 전망 공간 규모 묘사, 포토존 다수 언급, 9층 기모노 체험 공간(1000엔) 상세 설명 - 기모노 선택·입기·반납(30분 대여) 과정 전개, 옛 상점가 구경, 사진 촬영 팁 제시 등 1단락 이상에 걸친 구체적 방문 경험 묘사","visit_date":"2026-06-25"}],"category":"명소","description":"에도시대 거리를 재현한 오사카 시립 주택박물관, 기모노 체험과 주유패스 무료 입장 가능","id":"osaka_p_844ccfd2","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBPx_3JT2TqhcfENRfng8dXP4QgGL0nMamMAs6oz6yRy4LWIr3X2aS_Og-ZwCH9mNCDVVewGXCy_kvtBceYxnYMObBvmefog99k9-NG530wof9lfvheGeubvGEqmamdZ4VN-4Ed-vyjVpKI=s4800-h400","photoAttribution":{"name":"J AR","uri":"https://maps.google.com/maps/contrib/102200845038148513463"}},{"name":"스마일호텔 프리미엄 오사카 히가시 신사이바시","lat":34.67115,"lng":135.5064,"formatted_address":"2-chōme-13-17 Shimanouchi, Chuo Ward, Osaka, 542-0082 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:bb893","source_link":"https://blog.naver.com/bb893/224017688478","grade":"부가","context":"저자가 실제로 묵은 경험 기술 (도톤보리 도보 5분 위치, 시끄럽지 않은 분위기, 거리가 적당함), 13만원대 가격 정보, 2박 30만원대 결제 경험담, 레스토랑 및 아침 식사 뷔페 서비스 구체 설명","visit_date":"2025-09-22"}],"category":"숙소","description":"히가시 신사이바시에 위치한 프리미엄 호텔로 오사카 중심지에서 교통편이 좋고 객실이 넉넉한 편","id":"osaka_p_b1297936","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBv2xbU-YtTvQQNSqhVxBDCvEBVKN87d3ofPJEANwlA3nm-APLhn4hp1UPKkNaBaLZhqEpQzieJmh_XK4JNwVW6kiVgPheeh07fiTfUFv-LP4m7kvoEKpnvoXexVVhPxGdOwK-MatSKnu_y=s4800-h400","photoAttribution":{"name":"スマイルホテルプレミアム大阪東心斎橋","uri":"https://maps.google.com/maps/contrib/103795475010786856374"}},{"name":"The Coffee Market Lab","lat":34.6798975,"lng":135.5062941,"formatted_address":"일본 〒541-0057 Osaka, Chuo Ward, Kitakyūhōjimachi, 2-chōme−2−１１ 1F","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:skli0612","source_link":"https://blog.naver.com/skli0612/224240131558","grade":"부가","context":"제목에 직접 포함 + 본문 전체에서 반복 언급(5회 이상) + 인테리어 상세 묘사(우드톤, 길쭉한 구조, 좌석 16석, 로스팅 냄새) + 메뉴 및 가격 정보(핸드드립 600-650엔, 콜드브루 550엔 등) + 커피 시음 경험(케냐 원두 시식, 맛 평가) + 디저트 메뉴 묘사(케이크, 타르트, 호두 캐러멜 타르트 상세 설명) + 영업시간·휴무일·주소 정보 제시","visit_date":"2026-04-04"}],"category":"카페","description":"혼마치역 도보 2분, 주문 즉시 원두를 로스팅해 핸드드립으로 내려주는 우드톤 카페","id":"osaka_p_cf5d6881","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCOY9qZUATYOCE0kTZqm4m-h5VT_BadyXl2qsBWjgXcLNEOqzw_QFYMOBndkThzE178wjp46Ycrzy9BZuLY0snCpA3cRZyaqO7Go5tIGcg1oLf744kJIb2N4MOhRIxvl70G1SaQUnrhVA39IcnKXcI=s4800-h400","photoAttribution":{"name":"The Coffee Market Lab","uri":"https://maps.google.com/maps/contrib/116749921744765870943"}},{"name":"난바 오리엔탈","lat":34.6657666,"lng":135.5037294,"formatted_address":"2-chōme-8-17 Sennichimae, Chuo Ward, Osaka, 542-0074 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:kmint515","source_link":"https://blog.naver.com/kmint515/224326890590","grade":"부가","context":"위치(난카이 난바역 도보 4분), 객실 크기(24m2), 화장실 구조, 로비 라운지 시설(커피·와인·사케·간식), 가격대(10만원대) 등 약 1단락 이상에 걸쳐 구체적으로 묘사됨","visit_date":"2026-06-25"}],"category":"숙소","description":"난카이 난바역 도보 4분, 돈키호테 인근의 24m² 넓은 객실을 갖춘 오사카 숙소","id":"osaka_p_e328bd88","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCQ-4M7gFIxDRaZUO9KLRBG9EcSB5rF18UgaZR8dMR3CH6Dge2gZJWvqZe46Ee1uymhxnJOCAWifxirQZmrLZk1PtJGlrjeZJIdaxHIBqnmC3qDaQDOE_FQBlKAg4i_5CcXz9CZE9ZL2Qp6OA=s4800-h400","photoAttribution":{"name":"なんばオリエンタルホテル","uri":"https://maps.google.com/maps/contrib/107869419217959286317"}},{"name":"소테츠 그랜드 프레사 난바","lat":34.668305,"lng":135.5064161,"formatted_address":"1-chōme-1-13 Nipponbashi, Chuo Ward, Osaka, 542-0073 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:kmint515","source_link":"https://blog.naver.com/kmint515/224326890590","grade":"부가","context":"위치(닛폰바시역 도보 2분), 객실 크기(17m2 수페리어 트윈룸), 화장실 구조, 가격대(성수기 7만원~10만원대), 통로 여유공간 등 약 1단락 이상에 걸쳐 구체적으로 묘사됨","visit_date":"2026-06-25"}],"category":"숙소","description":"닛폰바시역 도보 2분, 도톤보리 인근 역세권 호텔, 성수기에도 1박 7만~10만원대의 가성비 숙소","id":"osaka_p_91728f08","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCKOAb_3Z4QfuMyx4bpB1WZa1zh5m6JFX3MA4E8_-cPjYPSwx3a9PclSFGhC6XmutGbdKru756ThinUJJ1dYVhTEiIniGOjZF6qJRiy7E55n0jv0XXFeMW6k7BDc68miIFh8AA6oeiOG4KE=s4800-h400","photoAttribution":{"name":"相鉄グランドフレッサ 大阪なんば","uri":"https://maps.google.com/maps/contrib/111205918199617561360"}},{"name":"비스타 오사카 난바","lat":34.6701157,"lng":135.5060068,"formatted_address":"1-1 Souemonchō, Chuo Ward, Osaka, 542-0084 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:kmint515","source_link":"https://blog.naver.com/kmint515/224326890590","grade":"부가","context":"위치(닛폰바시역 도보 4분), 객실 크기(소테츠보다 넓음), 화장실 구조(세면대·샤워부스·화장실 분리), 모던한 인테리어 등 약 1단락 이상에 걸쳐 구체적으로 묘사됨","visit_date":"2026-06-25"}],"category":"숙소","description":"닛폰바시역 도보 4분, 모던한 객실과 분리형 욕실이 특징인 난바 숙소","id":"osaka_p_98eb5097","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCQDSE_wj5NKgSiD7Wr96NM84t4T3_iYAl-uha2sMnB-2XPLtJXikPsUOLWT4hBuix3AutqsFonvYKTAGoST1WQnmJBfIrl-EADmphbkOePQnUy4m6OgGNlxOhTz3QEtHuTD_74ZT72We2R=s4800-h400","photoAttribution":{"name":"ホテル ビスタ大阪［なんば］","uri":"https://maps.google.com/maps/contrib/117408867131479549950"}},{"name":"돈키호테 난바 센니치마에점","lat":34.6646517,"lng":135.5030246,"formatted_address":"12-7 Nanbasennichimae, Chuo Ward, Osaka, 542-0075 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:kmint515","source_link":"https://blog.naver.com/kmint515/224286509974","grade":"부가","context":"호텔로부터 도보 2분 거리로 위치 언급 (위치 설명에서만 언급되어 실제 방문·체험 없음)","visit_date":"2026-05-16"}],"category":"쇼핑","description":"난바역 도보 2분의 대형 할인점, 도톤보리보다 한산해 쇼핑하기 편리한 장소","id":"osaka_p_eaff3977","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjDLYgCV7Vx6SPuebd5cO_WXWw-SAhHlbdm-lf_KSxrftoz9zKhJxRP1t6m--LzmhgFAlE1qDdTTnVj6ZfParYT_cfA4AgCaRM-cpIfy075fLHSfa10Vcht4TYu9HJC8riyw7WiJMC-HaSbE=s4800-h400","photoAttribution":{"name":"北川路洋","uri":"https://maps.google.com/maps/contrib/114956510155228023181"}},{"name":"기타하마 레트로 (北浜レトロ)","lat":34.6917104,"lng":135.5074827,"formatted_address":"일본 〒541-0041 Osaka, Chuo Ward, Kitahama, 1-chōme−1−２６ 北浜レトロビルヂング","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:barbieone","source_link":"https://blog.naver.com/barbieone/223485742599","grade":"부가","context":"등록 유형 문화재 건물, 1층 홍차/스콘/케이크 판매, 2층 티룸, 레트로한 분위기 묘사, 주문 메뉴(스티키 토피 푸딩 세트, 시나몬 밀크티, 스콘 세트) 상세 설명, 운영시간 및 접근성 정보 포함","visit_date":"2024-06-20"}],"category":"카페","description":"기타하마 카페 거리의 문화재 건물에서 영국식 홍차와 스콘, 케이크를 즐기는 레트로 세련한 티 카페","id":"osaka_p_9460b9e7","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBXiKsLyL3m96fTBpaABEOV5Xc3eJjY3U59cYu3MCBVUHkwbXY_w-LOIDzgtUnYzgeGvH8DIiYqMtTPzNx0WBJSbsUQCLJl-P1xuOGnpy4QuQ_W39L4L373_-7mfZSLPSZDNzGZbYhgFqb3ZlrGUi6O=s4800-h400","photoAttribution":{"name":"y m","uri":"https://maps.google.com/maps/contrib/107823556788754983779"}},{"name":"아쿠아 라이너","lat":34.6895858,"lng":135.5329992,"formatted_address":"2 Osakajo, Chuo Ward, Osaka, 540-0002 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:barbieone","source_link":"https://blog.naver.com/barbieone/223492832539","grade":"부가","context":"오사카성과 나카노시마 주변 수상 버스, 승선장 위치, 게이한패스 할인(10%) 등 구체적 정보 제시","visit_date":"2024-06-27"}],"category":"기타","description":"오사카성과 나카노시마를 둘러보는 수상 버스, 게이한패스로 10% 할인 가능","id":"osaka_p_5757891d","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjBBD-3QPFM-isOPPaBXs7IFcx1OW6LxPpZwoe6ql-CyPsb5LL8ehiAdGbZbEj9ntfqHyGJl2oDUuQ_jDY68I2OUHFNe81_ClX16w8sKTrQ8pjMOtZr2G7R4YEzNabjIuE1OL4YVY1DpjiNG4Q=s4800-h400","photoAttribution":{"name":"大阪水上バス アクアライナー","uri":"https://maps.google.com/maps/contrib/103566793896983906573"}},{"name":"게이한 시티몰","lat":34.6902275,"lng":135.5166016,"formatted_address":"1-1 Tenmabashikyōmachi, Chuo Ward, Osaka, 540-0032 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:barbieone","source_link":"https://blog.naver.com/barbieone/223492832539","grade":"부가","context":"덴마바시역 직결, 입점 브랜드 다수 나열(다이소, 니토리, GU, 유니클로 등), 8층 전망 공간, 옥상 정원 풍경 묘사 포함 한 단락 이상","visit_date":"2024-06-27"}],"category":"쇼핑","description":"덴마바시역과 직결된 쇼핑몰, 다이소·유니클로·무인양품 등 주요 브랜드 입점, 8층 옥상정원에서 나카노시마 전망 감상 가능","id":"osaka_p_91eeb641","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAoVLtDV1kXaWLQRycpjggl6SfBdCITKkUvYeb57jZceEcbpD2t0sMrxZT8RDp-Sxizq5OnJMCtOFXAfbkZwBl1CunH1mJCWhgAgIhZJPo0NBeE3ZXM7rUJ-NSSomsKEBUI-NuPpeqdEJCrXw=s4800-h400","photoAttribution":{"name":"Joe Yabuki","uri":"https://maps.google.com/maps/contrib/114978827112263985351"}},{"name":"코바토 빵 공장","lat":34.6927259,"lng":135.5157141,"formatted_address":"3-chōme-4-22 Tenma, Kita Ward, Osaka, 530-0043 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:barbieone","source_link":"https://blog.naver.com/barbieone/224271957729","grade":"부가","context":"제목에 직접 포함되고 본문 전반에 걸쳐 상세히 다룸. 외관 분위기(동화 속 같은 귀여움), 내부 구성(아담한 규모), 방문 경험(평일 오후 1시 여유로움), 빵 메뉴 20가지 이상 나열(달콤한 빵, 조리빵 분류), 가격대(200~500엔), 굿즈(머그컵, 마스킹테이프, 키링 등), 음료 메뉴(커피 450엔, 그린티 350엔, 모닝 커피 140엔), 실제 시식 후기(햄스케, 타마스케, 야키소바 콧페빵의 맛 묘사, 아이스 커피 및 그린티 평가)","visit_date":"2026-05-01"}],"category":"카페","description":"덴마바시역 도보 5분, 동화 같은 외관의 콧페빵 전문 카페로 다양한 재료를 곁들인 일본식 샌드빵 제공","id":"osaka_p_e0c18ac1","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjD5CphVtEAlC45TvrZE19co36DSkBM0HW9mA-PwyB66lbNnSkt0kqFr91sc0Kiu1Pj4J80Z7qRQMpte9elt95OCy4Ekmhtm9jb_4Zwa5tTbtbJtArNgiuHdv_5ezFjZHkEYPHUDHgeqSSNI=s4800-h400","photoAttribution":{"name":"コバトパン工場","uri":"https://maps.google.com/maps/contrib/104336257332141851417"}},{"name":"호시노커피 도톤보리점","lat":34.6688556,"lng":135.5016622,"formatted_address":"일본 〒542-0071 Osaka, Chuo Ward, Dōtonbori, 1-chōme−6−１５ コムラード·ドウトンビル １階","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:nomu0705","source_link":"https://blog.naver.com/nomu0705/224215156663","grade":"부가","context":"위치, 운영시간, 인테리어 분위기(어두운 톤 가구, 은은한 조명으로 전통적 킷사텐 분위기 재현), 도톤보리 강뷰 테이블 특징, 메뉴(커피, 푸딩, 오므라이스, 카레, 스파게티 등), 실제 방문 경험(푸딩 맛과 비주얼 묘사, 커피 맛 평가) 등 약 2000자 이상 구체적으로 다룸","visit_date":"2026-03-17"}],"category":"카페","description":"도톤보리 강변에 위치한 일본 프랜차이즈 커피숍, 레트로 감성의 킷사텐에서 야경을 감상하며 커피를 즐길 수 있는 카페","id":"osaka_p_81f098dc","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCyp7fNMe0zRzN9vrRZiBInJJgw3wwlou9d-EpcdNNKMKiqukunvQw1a9UylyKaTArTL_49I8x_MW2xCadoESGtggZqNz3PJYYsrPSjkzyCvPjx1LyuT-A62XOsa1iq1AOgeIe22go4l1fk=s4800-h400","photoAttribution":{"name":"ピロ式","uri":"https://maps.google.com/maps/contrib/102296768998733910346"}},{"name":"우메다 스카이빌딩","lat":34.7052872,"lng":135.4896527,"formatted_address":"1-chōme-1-88 Ōyodonaka, Kita Ward, Osaka, 531-6023 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:bahna2","source_link":"https://blog.naver.com/bahna2/224011737920","grade":"부가","context":"3박4일 일정 1일차에 장소로 포함됨. 1회 언급으로 구체적 묘사 부재","visit_date":"2025-09-17"}],"category":"기타","description":"죄송하지만 제공하신 발췌문에는 우메다 스카이빌딩에 대한 구체적인 정보가 포함되어 있지 않습니다. 해당 장소의 특징, 분위기, 위치, 시설 등에 관한 내용이 없어 한 줄 설명을 생성할 수 없습니다.\n\n우메다 스카이빌딩에 대한 블로거 후기 발췌를 다시 확인해 주시기 바랍니다.","id":"osaka_p_a6c37b00","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCZzLpdQCcnUv2mFmVwGQSlGRI1GQcgJJRWPV4OgN9gsLFPbRYAOaEeYzJc9ZQQEOYrAAN4fwHHNnCaSEnpKDTeDRP3U4XfnqjsUliF3bCPaowtqUEgLxIzq68U6DfexY9xqx2V7AKqO1-iMHI-PEEJ=s4800-h400","photoAttribution":{"name":"Nori N","uri":"https://maps.google.com/maps/contrib/118277179547057547038"}},{"name":"홀리데이 인 오사카 난바","lat":34.669757,"lng":135.5036447,"formatted_address":"5-15 Souemonchō, Chuo Ward, Osaka, 542-0084 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:messier1212","source_link":"https://blog.naver.com/messier1212/224312645264","grade":"부가","context":"제목에 직접 포함되었으며, 본문에서 체크인/체크아웃 시간, 숙박세 200엔, 3인실 침대 구성, 매트리스 품질, 화장실 상태 및 어메니티, 조식 운영시간(6:30~10:30), 조식 메뉴 구성(일식 반찬, 양식, 빵), 가방 셀프존 서비스 등 약 1,800자 이상에 걸쳐 상세히 묘사됨","visit_date":"2026-06-11"}],"category":"숙소","description":"오사카의 심장부 난바·도톤보리에 위치한 호텔, 돈키호테 도보 1분 거리로 쇼핑과 야경을 즐기기에 편리함","id":"osaka_p_db03bf39","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAuLW2y0-b5rCvbBGQL3K6ekHJoTQeeFbGanP7vwSJqMO8YQcDnUnIlUUx8qUeqctR3alhukcGBWGx3UTKxJUpRvu2PaKx_z5E2e3hOPgRVCQ23H_60KtflqCC8ayAotbb4GeVfcXndJqC5zw=s4800-h400","photoAttribution":{"name":"Holiday Inn Osaka Namba by IHG","uri":"https://maps.google.com/maps/contrib/114455350550173133431"}},{"name":"아시아토 호텔","lat":34.6636129,"lng":135.5068604,"formatted_address":"2-chōme-10-2 Nipponbashi, Chuo Ward, Osaka, 542-0073 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:hyoyeol","source_link":"https://blog.naver.com/hyoyeol/223991451121","grade":"부가","context":"제목에 직접 포함되고 본문 전체에 걸쳐 반복 언급(10회 이상). 싱글룸의 크기·침구·공기청정기·냉난방·알람시계·TV·냉장고·전기포트·헤어드라이어·욕실 설비 등 상세 묘사. 체크인/아웃 시간, 짐 보관 서비스, 어메니티, 로비 시설 등 운영 정보 포함. 가격대(6만원대) 및 위치(닛폰바시역 도보 10분, 도톤보리 도보 15분) 평가","visit_date":"2025-09-01"}],"category":"숙소","description":"닛폰바시역 도보 10분, 도톤보리 15분 거리의 싱글룸 6만 원대 가성비 호텔, 구로몬 시장 인근","id":"osaka_p_dabe8a49","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjDFUqe8CqH3EuOAXYvz4CvMp8_E-L_kIjW-0znTTYXFUlZov1EihZScn0-9PpPVj-0GWrqOHUDCsOxvpXlRhdsALaJoZGvESeZEqUhFHq8JmqZSW8D-TZtrumsUArJDhnRdEICgfDfjfW-VvA=s4800-h400","photoAttribution":{"name":"Wanii KOR","uri":"https://maps.google.com/maps/contrib/115399295267810307299"}},{"name":"이치란 라멘","lat":34.6692996,"lng":135.5030722,"formatted_address":"7-18 Souemonchō, Chuo Ward, Osaka, 542-0084 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:doa_pic","source_link":"https://blog.naver.com/doa_pic/223933726924","grade":"부가","context":"첫날 점심 추천 맛집으로 돼지뼈 육수에 대한 구체적인 맛 묘사 및 한국인 호불호 평가 포함","visit_date":"2025-07-14"}],"category":"맛집","description":"돼지뼈 육수의 진한 맛이 일품인 오사카 도톤보리 라멘 맛집, 한국인 입맛에도 잘 맞음","id":"osaka_p_5b2b78e9","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCCk-nfhSkuXBkI829c4dLeL9TeKNVP4eyV40hQ6305n70bvctx8ijW2GkoNhn1ERTJaYGlqn9w7jugX3EgBuFyJrVPwP8W8b-hl_XNJHGVBePLO1Kre3CdYOc3yNRlzIpFK0l5WyceL8wZ=s4800-h400","photoAttribution":{"name":"一蘭 道頓堀店別館","uri":"https://maps.google.com/maps/contrib/110014633042441230850"}},{"name":"메가 돈키호테","lat":34.6503278,"lng":135.5047528,"formatted_address":"3-chōme-4-36 Ebisuhigashi, Naniwa Ward, Osaka, 556-0002 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:doa_pic","source_link":"https://blog.naver.com/doa_pic/221065979534","grade":"부가","context":"마루한 건물 2층 위치, 신이마미아역 인근, 도톤보리점과의 비교(혼잡도·가격), 고객 휴게실 정보, 쇼핑 경험 등 구체적 묘사","visit_date":"2017-08-03"}],"category":"쇼핑","description":"신이마미야역 인근 마루한 건물의 메가 돈키호테, 현지인 위주로 한가하게 쇼핑하기 좋은 규모 있는 할인점","id":"osaka_p_3cfd0bb5","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjD5G7FUPfxJzXkls-hrXjFRfWMx932gOg9n6uj41r4D7oC8ijVX5GeRjqGX8Ueg4jUC-7QS-1gbcjfnNFO94ueljzKTviGBIJV13PYMnlyQ6X36vj7rL_Iy1Vc52aq5_tS7CHMTvugCHaE0=s4800-h400","photoAttribution":{"name":"shift","uri":"https://maps.google.com/maps/contrib/115155133281204237370"}},{"name":"도톤보리 크리스탈 호텔","lat":34.6698124,"lng":135.5083469,"formatted_address":"2-chōme-9-24 Shimanouchi, Chuo Ward, Osaka, 542-0082 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:doa_pic","source_link":"https://blog.naver.com/doa_pic/224299426991","grade":"부가","context":"제목에 직접 포함 + 본문에서 5회 이상 언급 + 위치(닛폰바시역 도보 5분, 도톤보리 입구 도보 5분) + 객실 상세 묘사(스탠다드룸, 더블침드, 캐리어 수용 가능 여부, 콘센트/USB, 냉장고, 전기포트, 욕실) + 체크인/아웃 시간 + 편의시설(빗, 면봉, 면도기, 머리끈, 커피, 칫솔, 치약) + 청소 요청 프로세스 + 숙박료 정보(평일 1박 10만원 초반대) + 3년 연속 방문 경험","visit_date":"2026-05-28"}],"category":"숙소","description":"도톤보리 입구까지 도보 5분, 평일 1박 10만원대의 가성비 숙소","id":"osaka_p_eb46b6ba","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjAs4hsj2xd-X3XGDEu8sWyzz7vGiJZXFlv4U4r1GQp4Xm9pDKwKLqSdHjbKaJI5fJ4KELmu2_WDh_mRQNlRNXGDhtp4BeWwSnZeqLG6yGMOH45iOTXtQsxf5ASIxvesGjXAEajcgSc0HFs=s4800-h400","photoAttribution":{"name":"道頓堀クリスタルホテル","uri":"https://maps.google.com/maps/contrib/114997396339843959554"}},{"name":"구로몬 크리스탈 호텔","lat":34.6662364,"lng":135.5087284,"formatted_address":"1-chōme-13-9 Nipponbashi, Chuo Ward, Osaka, 542-0073 일본","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:doa_pic","source_link":"https://blog.naver.com/doa_pic/224299426991","grade":"부가","context":"본문에서 한 번 묘사 단락(지하철역 도보 1분 거리) + 다른 지점과의 위치 비교 추천 - 추출 불가 (짧은 언급, 비교 목록)","visit_date":"2026-05-28"}],"category":"숙소","description":"지하철역 도보 1분, 도톤보리 근처 위치의 가성비 호텔, 1박 10만원대 가능","id":"osaka_p_8f79c8aa","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjApYOuPULrg7v2dWaRK74sfnsj5uyr6IJ5XugJuCsMsLadG1z1bQYsrK0_2J_mMrH4YJGTCr9yZdlrsgHCJNLOVmVUssA7wBNDJjeo4Kx0kN-BJSWQQgIUuImRUt9EkzMjSA7IsQhv15rM1LxjVb68A=s4800-h400","photoAttribution":{"name":"黒門クリスタルホテル","uri":"https://maps.google.com/maps/contrib/115664572969787559108"}},{"name":"Grigliato CUOCA 레스토랑","lat":34.7046485,"lng":135.4961473,"formatted_address":"일본 〒530-0011 Osaka, Kita Ward, Ōfukachō, 1−１ ヨドバシ梅田タワー内 ホテル阪急レスパイア大阪 9階","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:lsh5755","source_link":"https://blog.naver.com/lsh5755/224174682723","grade":"부가","context":"한큐 레스파이어 호텔 9층 로비 옆에 위치, 조식 제공 장소로 운영시간(오전 7-10시), 식사 형식(뷔페식), 메뉴 구성(정갈한 일식과 서양식) 등 약 100자 이상에 걸쳐 구체적으로 묘사됨","visit_date":"2026-02-07"}],"category":"맛집","description":"오사카 우메다 한큐 레스파이어 호텔의 9층 레스토랑, 아침 7시~10시 일식·서양식 뷔페 제공","id":"osaka_p_c25b87d8","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjApXzbqka-K73wJaJt5JIm3Qj77IWevmoxClDsYOD0Z98zg_KbZqF61ZQW1v2eP4l-ZP2vqpu92x2derKxbVihwSXM74hnmk05THUoM7Jsdxpr2kyEvsrlva2DJC1JmoJJR6WeB6BYDcCo5ig=s4800-h400","photoAttribution":{"name":"グリリアート クオッカ","uri":"https://maps.google.com/maps/contrib/110039997854971382040"}},{"name":"치보 (Chibo)","lat":34.6688073,"lng":135.5039074,"formatted_address":"일본 〒542-0071 Osaka, Chuo Ward, Dōtonbori, 1-chōme−5−５ 道頓堀ビル 1～6F 千房","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:jeyul_story","source_link":"https://blog.naver.com/jeyul_story/223984563008","grade":"부가","context":"도톤보리 오꼬노미야끼 맛집으로, 저자가 처음 방문하여 '너무 맛있었던' 경험을 한 곳으로 소개되며 한 단락 이상 분량으로 다뤄짐","visit_date":"2025-08-26"}],"category":"맛집","description":"도톤보리의 오꼬노미야키 전문점, 카운터석에서 조리 과정을 관찰하며 혼밥하기 좋은 맛집","id":"osaka_p_1a6494b0","photoUrl":"https://lh3.googleusercontent.com/place-photos/AG9NLjCZXc8VfhbkFLNcUKzEWgs3PB_oWYle1jeNkNs2rH1dcu4FxV_uhmg7ZhES31hvNwRvJ3j7ksvVLPxZ72zXV8I4hgpWCbDB0pEYkBvtGOLHz1aFM37VQBHsChAXQgLN3BHuNXckalCSnLr0sw=s4800-h400","photoAttribution":{"name":"千房 道頓堀ビル店","uri":"https://maps.google.com/maps/contrib/100570037224372332180"}}];
+const __SNAPSHOT_META__ = {"snapshot_date": "2026-07-11", "total": 79};
+Promise.all([mapReadyPromise, Promise.resolve(__EMBEDDED_PINS__)])
+  .then(([map, pins]) => {
+    // 3단계: RouteManager가 id로 핀 원본 데이터(좌표 등)를 찾을 수 있게 전역 노출
+    window.__ALL_PINS__ = pins;
+
+    let landmarkCount = 0, popularCount = 0, individualCount = 0;
+
+    pins.forEach(pin => {
+      const sourceCount = (pin.sources || []).length;
+      const tier = getTier(sourceCount);
+      const category = pin.category || '기타';
+
+      if (tier === 'landmark') landmarkCount++;
+      else if (tier === 'popular') popularCount++;
+      else individualCount++;
+
+      const marker = new google.maps.marker.AdvancedMarkerElement({
+        position: { lat: pin.lat, lng: pin.lng },
+        content: makeMarkerContent(tier),
+        map,
+      });
+      marker._tier = tier;
+      marker._category = category;
+      // 3단계: 동선 담기에 필요한 핀 정보 marker에 보관
+      marker._pinId = pin.id || '';
+      marker._pinName = pin.name || '';
+      marker._pinRegion = pin.region || '';
+
+      const sourceLinks = (pin.sources || []).map(s => {
+        const bloggerName = s.blogger_id.replace('naver:', '');
+        return `<a class="popup-source-link" href="${s.source_link}" target="_blank">${bloggerName}</a>`;
+      }).join('');
+
+      const firstContext = pin.sources?.[0]?.context || '';
+      const description = pin.description || '';
+      const tierLabel = getTierLabel(tier);
+
+      const infoWindow = new google.maps.InfoWindow({
+        content: `
+        <div class="popup-header">
+          <div class="popup-header-badges">
+            <span class="popup-tier ${tier}">${tierLabel}</span>
+            <span class="popup-category">${category}</span>
+          </div>
+          ${pin.photoUrl ? `<img class="popup-thumb" src="${pin.photoUrl}" alt="" onerror="this.style.display='none'">` : ''}
+        </div>
+        <div class="popup-name">${pin.name}</div>
+        ${description ? `<div class="popup-description">${description}</div>` : ''}
+        <div class="popup-recommend">블로거 <b>${sourceCount}명</b> 추천</div>
+        <div class="popup-sources">${sourceLinks}</div>
+        <button class="popup-add-btn" data-pin-id="${pin.id || ''}">+ 내 동선에 추가</button>
+        <a class="popup-gmaps-link" href="https://www.google.com/maps/search/?api=1&query=${pin.lat},${pin.lng}" target="_blank" rel="noopener">📍 Google Maps에서 열기</a>
+      `,
+        maxWidth: 320,
+      });
+      marker._infoWindow = infoWindow;
+      marker.addListener('click', () => {
+        if (activeInfoWindow) activeInfoWindow.close();
+        infoWindow.open({ map, anchor: marker });
+        activeInfoWindow = infoWindow;
+      });
+
+      allMarkers.push(marker);
+    });
+
+    // 초기 프레이밍: 전체 핀에 맞춰 지도 범위 자동 조정 (도시별 하드코딩 center 대체 — 교토가 오사카 중심으로 열리던 버그 수정)
+    if (pins.length > 0) {
+      const bounds = new google.maps.LatLngBounds();
+      pins.forEach(pin => {
+        if (typeof pin.lat === 'number' && typeof pin.lng === 'number') {
+          bounds.extend({ lat: pin.lat, lng: pin.lng });
+        }
+      });
+      if (!bounds.isEmpty()) map.fitBounds(bounds, { top: 60, right: 60, bottom: 60, left: 60 });
+    }
+
+    document.getElementById('total-count').textContent = pins.length;
+    document.getElementById('landmark-count').textContent = landmarkCount;
+    document.getElementById('popular-count').textContent = popularCount;
+    document.getElementById('individual-count').textContent = individualCount;
+    document.getElementById('visible-count').textContent = pins.length;
+    // 스냅샷 메타 표시
+    if (__SNAPSHOT_META__ && __SNAPSHOT_META__.snapshot_date) {
+      document.getElementById('snapshot-date').textContent = __SNAPSHOT_META__.snapshot_date;
+    }
+
+    // 다중 선택 필터: 그룹 내 OR, 그룹 간 AND. "전체"=Set 비움.
+    function selectGroupButton(btn, attr, filterSet) {
+      const groupBtns = document.querySelectorAll(`.filter-btn[data-${attr}]`);
+      const allBtn = document.querySelector(`.filter-btn[data-${attr}="all"]`);
+      const val = btn.dataset[attr];
+      if (val === 'all') {
+        // "전체" 클릭 → Set 비우고 "전체"만 active
+        filterSet.clear();
+        groupBtns.forEach(b => b.classList.remove('active'));
+        allBtn.classList.add('active');
+      } else {
+        // 개별 버튼 토글 → Set add/delete
+        const nowActive = btn.classList.toggle('active');
+        if (nowActive) filterSet.add(val); else filterSet.delete(val);
+        // 개별 선택 중에는 "전체" 해제, 모두 끄면 "전체"로 자동 복귀
+        allBtn.classList.remove('active');
+        if (filterSet.size === 0) allBtn.classList.add('active');
+      }
+    }
+
+    document.querySelectorAll('.filter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.tier) {
+          selectGroupButton(btn, 'tier', tierFilter);
+        } else if (btn.dataset.category) {
+          selectGroupButton(btn, 'category', categoryFilter);
+        }
+        updateVisibility();
+      });
+    });
+
+    // ===== 검색 기능 =====
+    // 검색 인덱스: 각 핀에 대해 매칭할 텍스트 모음
+    const searchIndex = pins.map((pin, idx) => {
+      const aliases = pin.aliases || [];
+      const sourceCount = (pin.sources || []).length;
+      const tier = getTier(sourceCount);
+      return {
+        pin: pin,
+        marker: allMarkers[idx],
+        name: pin.name,
+        nameLower: pin.name.toLowerCase(),
+        aliases: aliases,
+        aliasesLower: aliases.map(a => a.toLowerCase()),
+        category: pin.category || '기타',
+        tier: tier,
+        popularity: sourceCount,
+      };
+    });
+
+    function searchPins(query) {
+      const q = query.trim().toLowerCase();
+      if (!q) return [];
+
+      const results = [];
+      for (const item of searchIndex) {
+        // 매칭 점수 계산 (높을수록 위에 표시)
+        // 1000: name 정확 일치
+        //  900: alias 정확 일치
+        //  800: name 앞부분 매칭
+        //  700: alias 앞부분 매칭
+        //  500: name 포함
+        //  400: alias 포함
+        //    0: 매칭 없음
+        let matchScore = 0;
+        let matchedText = null;
+
+        if (item.nameLower === q) {
+          matchScore = 1000;
+          matchedText = item.name;
+        } else if (item.aliasesLower.some(a => a === q)) {
+          matchScore = 900;
+          matchedText = item.aliases[item.aliasesLower.indexOf(q)];
+        } else if (item.nameLower.startsWith(q)) {
+          matchScore = 800;
+          matchedText = item.name;
+        } else if (item.aliasesLower.some(a => a.startsWith(q))) {
+          matchScore = 700;
+          const idx = item.aliasesLower.findIndex(a => a.startsWith(q));
+          matchedText = item.aliases[idx];
+        } else if (item.nameLower.includes(q)) {
+          matchScore = 500;
+          matchedText = item.name;
+        } else {
+          const idx = item.aliasesLower.findIndex(a => a.includes(q));
+          if (idx !== -1) {
+            matchScore = 400;
+            matchedText = item.aliases[idx];
+          }
+        }
+
+        if (matchScore > 0) {
+          results.push({
+            ...item,
+            matchScore,
+            matchedText,
+          });
+        }
+      }
+
+      // 매칭 점수 → 인기순으로 정렬
+      results.sort((a, b) => {
+        if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
+        return b.popularity - a.popularity;
+      });
+
+      return results.slice(0, 10); // 상위 10개
+    }
+
+    function highlightMatch(text, query) {
+      if (!query) return text;
+      const q = query.toLowerCase();
+      const lower = text.toLowerCase();
+      const idx = lower.indexOf(q);
+      if (idx === -1) return text;
+      return text.substring(0, idx)
+        + '<span class="search-match">' + text.substring(idx, idx + q.length) + '</span>'
+        + text.substring(idx + q.length);
+    }
+
+    const searchInput = document.getElementById('search-input');
+    const searchDropdown = document.getElementById('search-dropdown');
+    const searchClear = document.getElementById('search-clear');
+    let activeResultIdx = -1;
+    let currentResults = [];
+
+    function renderResults(results, query) {
+      if (!query) {
+        searchDropdown.classList.remove('visible');
+        return;
+      }
+      currentResults = results;
+      activeResultIdx = -1;
+
+      if (results.length === 0) {
+        searchDropdown.innerHTML = '<div class="search-no-result">검색 결과 없음</div>';
+        searchDropdown.classList.add('visible');
+        return;
+      }
+
+      searchDropdown.innerHTML = results.map((r, i) => {
+        const tierLabel = { landmark: '랜드마크', popular: '인기', individual: '개별' }[r.tier];
+        const displayText = r.matchedText !== r.name
+          ? `${highlightMatch(r.name, query)} <span style="color:#666">(${highlightMatch(r.matchedText, query)})</span>`
+          : highlightMatch(r.name, query);
+        return `
+          <div class="search-result" data-idx="${i}">
+            <div class="search-result-tier ${r.tier}"></div>
+            <div class="search-result-content">
+              <div class="search-result-name">${displayText}</div>
+              <div class="search-result-meta">${tierLabel} · ${r.category} · <b>${r.popularity}명</b> 추천</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+      searchDropdown.classList.add('visible');
+
+      // 클릭 이벤트 연결
+      searchDropdown.querySelectorAll('.search-result').forEach(el => {
+        el.addEventListener('click', () => {
+          const idx = parseInt(el.dataset.idx, 10);
+          selectResult(currentResults[idx]);
+        });
+      });
+    }
+
+    function selectResult(result) {
+      // 지도 이동만 (팝업은 자동으로 안 열림 — 사용자가 클릭해야)
+      // Google Maps엔 flyTo(부드러운 줌+이동 동시 애니메이션)가 없어 panTo(이동)+setZoom(줌)으로 근사
+      map.panTo({ lat: result.pin.lat, lng: result.pin.lng });
+      map.setZoom(16);
+      // 검색창은 닫지 않고 결과는 유지 (다시 검색하려면 클리어 버튼)
+      searchDropdown.classList.remove('visible');
+      searchInput.blur();
+    }
+
+    searchInput.addEventListener('input', () => {
+      const q = searchInput.value;
+      searchClear.classList.toggle('visible', q.length > 0);
+      const results = searchPins(q);
+      renderResults(results, q);
+    });
+
+    searchInput.addEventListener('focus', () => {
+      if (searchInput.value.trim()) {
+        searchDropdown.classList.add('visible');
+      }
+    });
+
+    // 키보드 지원
+    searchInput.addEventListener('keydown', (e) => {
+      if (!currentResults.length) return;
+      const items = searchDropdown.querySelectorAll('.search-result');
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        activeResultIdx = Math.min(activeResultIdx + 1, currentResults.length - 1);
+        items.forEach((el, i) => el.classList.toggle('active', i === activeResultIdx));
+        items[activeResultIdx]?.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        activeResultIdx = Math.max(activeResultIdx - 1, 0);
+        items.forEach((el, i) => el.classList.toggle('active', i === activeResultIdx));
+        items[activeResultIdx]?.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const target = activeResultIdx >= 0 ? activeResultIdx : 0;
+        if (currentResults[target]) selectResult(currentResults[target]);
+      } else if (e.key === 'Escape') {
+        searchDropdown.classList.remove('visible');
+        searchInput.blur();
+      }
+    });
+
+    // 클리어 버튼
+    searchClear.addEventListener('click', () => {
+      searchInput.value = '';
+      searchClear.classList.remove('visible');
+      searchDropdown.classList.remove('visible');
+      searchInput.focus();
+    });
+
+    // 외부 클릭 시 드롭다운 닫기
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.search-wrapper')) {
+        searchDropdown.classList.remove('visible');
+      }
+    });
+  })
+  .catch(err => {
+    document.getElementById('map').innerHTML =
+      `<div style="padding:40px;color:#666;text-align:center">
+        스냅샷 데이터 오류: ${err.message}<br>
+        <small>build_snapshot_html.py로 재생성 필요.</small>
+      </div>`;
+  });
+
+// ===== 레이아웃 뼈대: 드래그 리사이저 + 지도 resize 트리거 + 바텀시트 =====
+(function setupLayout() {
+  const sidePanel = document.getElementById('side-panel');
+  const resizer = document.getElementById('resizer');
+  const sheetHandle = document.getElementById('sheet-handle');
+  const workspace = document.querySelector('.workspace');
+
+  // 컨테이너 크기 바뀌면 반드시 호출 (안 하면 지도가 재렌더링 안 됨)
+  function refreshMap() {
+    if (map) {
+      google.maps.event.trigger(map, 'resize');
+    }
+  }
+
+  // --- 드래그 리사이저 (데스크톱 좌우 분할) ---
+  let dragging = false;
+
+  resizer.addEventListener('mousedown', (e) => {
+    dragging = true;
+    resizer.classList.add('dragging');
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    e.preventDefault();
+  });
+
+  document.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    const wsRect = workspace.getBoundingClientRect();
+    let newWidth = e.clientX - wsRect.left;
+    // 경계: 최소 280px, 최대 workspace의 50%
+    const minW = 280;
+    const maxW = wsRect.width * 0.5;
+    newWidth = Math.max(minW, Math.min(newWidth, maxW));
+    sidePanel.style.width = newWidth + 'px';
+    refreshMap();
+  });
+
+  document.addEventListener('mouseup', () => {
+    if (dragging) {
+      dragging = false;
+      resizer.classList.remove('dragging');
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      refreshMap();
+    }
+  });
+
+  // --- 바텀시트 토글 (모바일) ---
+  sheetHandle.addEventListener('click', () => {
+    sidePanel.classList.toggle('expanded');
+    // 애니메이션 후 지도 리프레시
+    setTimeout(refreshMap, 300);
+  });
+
+  // --- 반응형 분기 전환 감지 ---
+  // 좌우↔상하 전환 시에도 resize 트리거 필요
+  let lastIsMobile = window.matchMedia('(max-width: 767px)').matches;
+  window.addEventListener('resize', () => {
+    const isMobile = window.matchMedia('(max-width: 767px)').matches;
+    if (isMobile !== lastIsMobile) {
+      lastIsMobile = isMobile;
+      // 데스크톱으로 돌아오면 인라인 width 초기화 (CSS 20% 복귀)
+      if (!isMobile) {
+        sidePanel.style.width = '';
+        sidePanel.classList.remove('expanded');
+      }
+    }
+    refreshMap();
+  });
+})();
+
+// ===== 2단계: 좌측 패널 3섹션 UI 인터랙션 (뼈대만, 실제 동선 로직은 3-4단계) =====
+(function setupPanelUI() {
+  // --- 모드 탭 전환 ---
+  const tabFree = document.getElementById('tab-free');
+  const tabAI = document.getElementById('tab-ai');
+  const bodyFree = document.getElementById('mode-body-free');
+  const bodyAI = document.getElementById('mode-body-ai');
+
+  function switchMode(mode) {
+    if (mode === 'free') {
+      tabFree.classList.add('active');
+      tabAI.classList.remove('active');
+      bodyFree.classList.remove('hidden');
+      bodyAI.classList.add('hidden');
+    } else {
+      tabAI.classList.add('active');
+      tabFree.classList.remove('active');
+      bodyAI.classList.remove('hidden');
+      bodyFree.classList.add('hidden');
+    }
+  }
+
+  tabFree.addEventListener('click', () => switchMode('free'));
+  tabAI.addEventListener('click', () => switchMode('ai'));
+
+  // --- 스타일 옵션 선택 (단일 선택) ---
+  document.querySelectorAll('#style-options .option-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('#style-options .option-chip').forEach(c => c.classList.remove('selected'));
+      chip.classList.add('selected');
+      window.__AI_STYLE__ = chip.dataset.style;
+    });
+  });
+
+  // --- 강도 옵션 선택 (단일 선택) ---
+  document.querySelectorAll('#intensity-options .option-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('#intensity-options .option-chip').forEach(c => c.classList.remove('selected'));
+      chip.classList.add('selected');
+      window.__AI_INTENSITY__ = chip.dataset.intensity;
+    });
+  });
+
+  // 초기값 (기본 선택된 칩과 동기화 — HTML의 selected 클래스 기준)
+  window.__AI_STYLE__ = document.querySelector('#style-options .option-chip.selected')?.dataset.style || 'balanced';
+  window.__AI_INTENSITY__ = document.querySelector('#intensity-options .option-chip.selected')?.dataset.intensity || 'normal';
+
+  // --- 출발지 설정 버튼: 클릭 모드 토글 (옵션 A) ---
+  const btnOrigin = document.getElementById('btn-set-origin');
+  const originLabel = document.getElementById('origin-label');
+  let pickingOrigin = false;
+  window.__AI_ORIGIN__ = null; // {lat, lng}
+
+  btnOrigin.addEventListener('click', () => {
+    pickingOrigin = !pickingOrigin;
+    const mapEl = document.getElementById('map');
+    if (pickingOrigin) {
+      btnOrigin.classList.add('picking');
+      mapEl.classList.add('picking-origin');
+      originLabel.textContent = '지도를 클릭하세요...';
+    } else {
+      btnOrigin.classList.remove('picking');
+      mapEl.classList.remove('picking-origin');
+      originLabel.textContent = window.__AI_ORIGIN__
+        ? `출발지 설정됨 (${window.__AI_ORIGIN__.lat.toFixed(4)}, ${window.__AI_ORIGIN__.lng.toFixed(4)})`
+        : '지도에서 출발지 찍기';
+    }
+  });
+
+  // 지도 클릭 이벤트 — 출발지 선택 모드일 때만 반응
+  // 지도가 비동기로 늦게 준비될 수 있어(구글 지도 스크립트 로드 대기) 즉시 등록 대신
+  // mapReadyPromise가 resolve된 뒤에 등록 — 이전엔 typeof 가드가 항상 false라 리스너가 아예 등록 안 됐음
+  mapReadyPromise.then((map) => {
+    map.addListener('click', (e) => {
+      if (activeInfoWindow) { activeInfoWindow.close(); activeInfoWindow = null; }
+      if (!pickingOrigin) return;
+      window.__AI_ORIGIN__ = { lat: e.latLng.lat(), lng: e.latLng.lng() };
+      pickingOrigin = false;
+      btnOrigin.classList.remove('picking');
+      btnOrigin.classList.add('origin-set');
+      document.getElementById('map').classList.remove('picking-origin');
+      originLabel.textContent = `📍 출발지 설정됨 (${e.latLng.lat().toFixed(4)}, ${e.latLng.lng().toFixed(4)})`;
+
+      // 출발지 시각 표시 (임시 마커)
+      if (window.__ORIGIN_MARKER__) {
+        window.__ORIGIN_MARKER__.map = null;
+      }
+      const originContent = document.createElement('div');
+      // bindTooltip 대응 — 완벽한 상시 툴팁 대응은 없어 title 속성(hover 시 브라우저 기본 툴팁)으로 단순화
+      originContent.title = '출발지';
+      originContent.style.cssText = 'width:16px;height:16px;border-radius:50%;background:rgba(76,175,80,0.6);border:2px solid #4caf50;transform:translate(-50%,-50%);';
+      window.__ORIGIN_MARKER__ = new google.maps.marker.AdvancedMarkerElement({
+        position: { lat: e.latLng.lat(), lng: e.latLng.lng() },
+        content: originContent,
+        map,
+      });
+    });
+  });
+
+  // --- 동선 생성 버튼: AI 추천 알고리즘 실행 ---
+  const btnGenerate = document.getElementById('btn-generate-route');
+  btnGenerate.addEventListener('click', () => {
+    if (!window.__AI_ORIGIN__) {
+      alert('먼저 출발지를 지도에서 찍어주세요.');
+      return;
+    }
+    if (!window.__ALL_PINS__ || window.__ALL_PINS__.length === 0) {
+      alert('핀 데이터가 없습니다.');
+      return;
+    }
+    const result = AIRecommender.generate({
+      origin: window.__AI_ORIGIN__,
+      anchors: RouteManager.getRoute(),   // 자유담기 핀 = 고정 앵커
+      style: window.__AI_STYLE__ || 'balanced',
+      intensity: window.__AI_INTENSITY__ || 'normal',
+      pins: window.__ALL_PINS__,
+    });
+
+    if (result.length === 0) {
+      alert('조건에 맞는 동선을 만들지 못했습니다. 출발지를 다른 곳으로 시도해보세요.');
+      return;
+    }
+
+    // 자유담기(앵커)는 유지하고, AI가 채운 부족분만 앵커 순서에 맞춰 삽입 (clear 안 함)
+    result.forEach((pin, i) => {
+      if (!RouteManager.has(pin.id)) RouteManager.addAt(i, pin);
+    });
+  });
+
+  // --- 초기화 버튼: 실제 로직은 3단계 RouteManager.clear()로 아래(파일 하단)에서 연결됨 ---
+  // (2단계 alert 스텁은 3단계 작업 시 제거됨 — 2026-07-02 중복 리스너 버그 수정)
+})();
+
+// ===== 3단계: 자유 담기 모드 — 동선 리스트 상태 관리 =====
+// 저장 방식: 메모리만 (localStorage 제외, 2026-07-02 확정). 새로고침 시 초기화됨.
+const RouteManager = (function () {
+  let route = []; // [{id, name, region, category}, ...] 순서 있는 배열
+
+  const listEl = document.getElementById('route-list');
+  const emptyEl = document.getElementById('route-empty');
+  const summaryEl = document.getElementById('route-summary');
+  const countEl = document.getElementById('route-count');
+  const distanceEl = document.getElementById('route-distance');
+  const drawBtn = document.getElementById('btn-draw-route');
+
+  // 지도에 그려진 동선 폴리라인 + 번호 마커 (있으면 갱신 시 지우고 다시 그림)
+  let routeLine = null;
+  let routeNumberMarkers = [];
+
+  // pins 배열에서 id로 좌표 찾기용 (haversine 계산에 필요)
+  // pins는 이 스코프 밖(스냅샷 fetch 콜백)에서 정의되므로, window에 노출해 참조
+  function findPinById(id) {
+    if (!window.__ALL_PINS__) return null;
+    return window.__ALL_PINS__.find(p => p.id === id) || null;
+  }
+
+  function clearRouteLine() {
+    if (routeLine) {
+      routeLine.setMap(null);
+      routeLine = null;
+    }
+    routeNumberMarkers.forEach(m => { m.map = null; });
+    routeNumberMarkers = [];
+  }
+
+  function drawRouteOnMap() {
+    clearRouteLine();
+    if (route.length === 0) return;
+
+    const latlngs = [];
+    route.forEach((item, idx) => {
+      const pin = findPinById(item.id);
+      if (!pin) return; // 정직: 좌표 못 찾으면 조용히 건너뜀 (findPinById가 null 반환 시)
+      latlngs.push({ lat: pin.lat, lng: pin.lng });
+
+      // 순번 마커 (작은 원 + 숫자 라벨)
+      const numContent = document.createElement('div');
+      numContent.style.transform = 'translate(-50%, -50%)';
+      numContent.innerHTML = `<div style="
+        width:26px;height:26px;border-radius:50%;
+        background:var(--accent-landmark);color:#fff;font-size:11px;font-weight:700;
+        display:flex;align-items:center;justify-content:center;
+        border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,0.4);
+      ">${idx + 1}</div>`;
+      const numMarker = new google.maps.marker.AdvancedMarkerElement({
+        position: { lat: pin.lat, lng: pin.lng },
+        content: numContent,
+        map,
+        zIndex: 1000,
+      });
+
+      // 번호 클릭 시 장소 요약 팝업 (기존 핀 팝업과 동일 스타일 재사용)
+      // 순서 재배치·재생성 시에도 매번 새로 바인딩되므로 최신 순번이 항상 유지됨
+      const routeTier = getTier((pin.sources || []).length);
+      const routeTierLabel = getTierLabel(routeTier);
+      const routeCategory = pin.category || '기타';
+      const routeDescription = pin.description || '';
+      const routeSourceLinks = (pin.sources || []).map(s => {
+        const bloggerName = (s.blogger_id || '').replace('naver:', '');
+        return `<a class="popup-source-link" href="${s.source_link}" target="_blank">${bloggerName}</a>`;
+      }).join('');
+
+      const numInfoWindow = new google.maps.InfoWindow({
+        content: `
+        <div class="popup-header">
+          <div class="popup-header-badges">
+            <span class="popup-tier ${routeTier}">${routeTierLabel}</span>
+            <span class="popup-category">${routeCategory}</span>
+          </div>
+          ${pin.photoUrl ? `<img class="popup-thumb" src="${pin.photoUrl}" alt="" onerror="this.style.display='none'">` : ''}
+        </div>
+        <div class="popup-name">${idx + 1}번째 · ${pin.name}</div>
+        ${routeDescription ? `<div class="popup-description">${routeDescription}</div>` : ''}
+        <div class="popup-recommend">블로거 <b>${(pin.sources || []).length}명</b> 추천</div>
+        <div class="popup-sources">${routeSourceLinks}</div>
+      `,
+        maxWidth: 300,
+      });
+      numMarker.addListener('click', () => {
+        if (activeInfoWindow) activeInfoWindow.close();
+        numInfoWindow.open({ map, anchor: numMarker });
+        activeInfoWindow = numInfoWindow;
+      });
+
+      routeNumberMarkers.push(numMarker);
+    });
+
+    if (latlngs.length >= 2) {
+      routeLine = new google.maps.Polyline({
+        path: latlngs,
+        strokeColor: '#2563eb',
+        strokeOpacity: 0,
+        // Google Polyline엔 dashArray가 없어 공식 문서의 반복 아이콘 패턴으로 점선 근사 —
+        // 정확한 간격·두께는 실제 브라우저 확인 필요
+        icons: [{
+          icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.8, strokeColor: '#2563eb', scale: 3 },
+          offset: '0',
+          repeat: '12px',
+        }],
+        map,
+      });
+      const bounds = new google.maps.LatLngBounds();
+      latlngs.forEach(p => bounds.extend(p));
+      map.fitBounds(bounds, { top: 60, right: 60, bottom: 60, left: 60 });
+    } else if (latlngs.length === 1) {
+      // 핀 1개면 선은 못 그리지만 그 위치로 이동은 해줌
+      map.setCenter(latlngs[0]);
+      map.setZoom(15);
+    }
+  }
+
+  // haversine 거리(km) — map_template.html에 이미 있을 수 있으나 없으면 여기서 정의
+  function haversineKm(lat1, lng1, lat2, lng2) {
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLng = (lng2 - lng1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) ** 2 +
+              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+              Math.sin(dLng / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function computeTotalDistance() {
+    if (route.length < 2) return 0;
+    let total = 0;
+    for (let i = 0; i < route.length - 1; i++) {
+      const a = findPinById(route[i].id);
+      const b = findPinById(route[i + 1].id);
+      if (a && b) total += haversineKm(a.lat, a.lng, b.lat, b.lng);
+    }
+    return total;
+  }
+
+  function render() {
+    if (route.length === 0) {
+      listEl.innerHTML = '';
+      listEl.appendChild(emptyEl);
+      emptyEl.style.display = '';
+      summaryEl.style.display = 'none';
+      drawBtn.disabled = true;
+      clearRouteLine(); // 리스트 비면 지도 위 동선도 함께 지움
+      return;
+    }
+
+    emptyEl.style.display = 'none';
+    summaryEl.style.display = '';
+
+    listEl.innerHTML = route.map((item, idx) => `
+      <div class="route-card" draggable="true" data-idx="${idx}">
+        <div class="route-card-drag-handle" title="드래그로 순서 변경">⠿</div>
+        <div class="route-card-num">${idx + 1}</div>
+        <div class="route-card-info">
+          <div class="route-card-name">${item.name}</div>
+          <div class="route-card-meta">${item.region || '오사카'}${item.category ? ' · ' + item.category : ''}</div>
+        </div>
+        <div class="route-card-actions">
+          ${(() => { const p = findPinById(item.id); return p ? `<a class="route-card-gmaps" draggable="false" href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank" rel="noopener" title="Google Maps에서 열기">📍</a>` : ''; })()}
+          <button class="route-card-btn" data-action="up" data-idx="${idx}" ${idx === 0 ? 'disabled style="opacity:.2;cursor:default"' : ''}>▲</button>
+          <button class="route-card-btn" data-action="down" data-idx="${idx}" ${idx === route.length - 1 ? 'disabled style="opacity:.2;cursor:default"' : ''}>▼</button>
+        </div>
+        <button class="route-card-remove" data-action="remove" data-idx="${idx}">×</button>
+      </div>
+    `).join('');
+
+    countEl.textContent = route.length;
+    const dist = computeTotalDistance();
+    distanceEl.textContent = dist > 0 ? `약 ${dist.toFixed(1)}km (직선거리)` : '-';
+    drawBtn.disabled = false;
+
+    // 카드 내 버튼 이벤트 연결 (매 렌더마다 재연결)
+    listEl.querySelectorAll('[data-action]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        const action = btn.dataset.action;
+        const idx = parseInt(btn.dataset.idx, 10);
+        if (action === 'up') moveUp(idx);
+        else if (action === 'down') moveDown(idx);
+        else if (action === 'remove') removeAt(idx);
+      });
+    });
+
+    // 드래그 앤 드롭으로 순서 변경 (데스크톱 마우스 기준. 모바일은 ▲▼ 버튼 사용)
+    let dragSrcIdx = null;
+    listEl.querySelectorAll('.route-card').forEach(card => {
+      card.addEventListener('dragstart', (e) => {
+        dragSrcIdx = parseInt(card.dataset.idx, 10);
+        card.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        // Firefox는 setData 호출 안 하면 드래그가 시작 안 되는 경우가 있어 명시적으로 세팅
+        e.dataTransfer.setData('text/plain', String(dragSrcIdx));
+      });
+
+      card.addEventListener('dragover', (e) => {
+        e.preventDefault(); // drop 허용
+        e.dataTransfer.dropEffect = 'move';
+        if (parseInt(card.dataset.idx, 10) !== dragSrcIdx) {
+          card.classList.add('drag-over');
+        }
+      });
+
+      card.addEventListener('dragleave', () => {
+        card.classList.remove('drag-over');
+      });
+
+      card.addEventListener('drop', (e) => {
+        e.preventDefault();
+        const targetIdx = parseInt(card.dataset.idx, 10);
+        card.classList.remove('drag-over');
+        if (dragSrcIdx !== null && targetIdx !== dragSrcIdx) {
+          reorderTo(dragSrcIdx, targetIdx);
+        }
+        dragSrcIdx = null;
+      });
+
+      card.addEventListener('dragend', () => {
+        // drop이 카드 밖(리스트 여백 등)에서 끝나도 시각 상태 정리
+        listEl.querySelectorAll('.route-card').forEach(c => {
+          c.classList.remove('dragging', 'drag-over');
+        });
+        dragSrcIdx = null;
+      });
+    });
+
+    // 팝업이 열려있는 핀의 "추가" 버튼 상태도 갱신
+    syncPopupButtons();
+
+    // 이미 동선을 그린 상태였다면(routeLine 존재), 변경사항 자동 반영
+    if (routeLine || routeNumberMarkers.length > 0) {
+      drawRouteOnMap();
+    }
+  }
+
+  function add(pin) {
+    if (!pin.id) return false; // id 없는 핀은 못 담음 (정직: 조용히 무시하지 않고 false 반환)
+    if (route.some(r => r.id === pin.id)) return false; // 중복 방지
+    route.push({
+      id: pin.id,
+      name: pin.name || pin._pinName || '',
+      region: pin.region || pin._pinRegion || '',
+      category: pin.category || pin._category || '',
+    });
+    render();
+    return true;
+  }
+
+  function removeAt(idx) {
+    route.splice(idx, 1);
+    render();
+  }
+
+  function moveUp(idx) {
+    if (idx <= 0) return;
+    [route[idx - 1], route[idx]] = [route[idx], route[idx - 1]];
+    render();
+  }
+
+  function moveDown(idx) {
+    if (idx >= route.length - 1) return;
+    [route[idx], route[idx + 1]] = [route[idx + 1], route[idx]];
+    render();
+  }
+
+  // 드래그 앤 드롭용: fromIdx 항목을 toIdx 위치로 이동 (배열 재삽입)
+  function reorderTo(fromIdx, toIdx) {
+    if (fromIdx === toIdx) return;
+    if (fromIdx < 0 || fromIdx >= route.length) return;
+    if (toIdx < 0 || toIdx >= route.length) return;
+    const [moved] = route.splice(fromIdx, 1);
+    route.splice(toIdx, 0, moved);
+    render();
+  }
+
+  // 지정 위치(index)에 삽입 — AI 앵커 모드에서 앵커 옆 끼워넣기용 (reorderTo와 동형 splice)
+  function addAt(index, pin) {
+    if (!pin.id) return false;
+    if (route.some(r => r.id === pin.id)) return false; // 중복 방지
+    const i = Math.max(0, Math.min(index, route.length)); // 범위 클램프
+    route.splice(i, 0, {
+      id: pin.id,
+      name: pin.name || pin._pinName || '',
+      region: pin.region || pin._pinRegion || '',
+      category: pin.category || pin._category || '',
+    });
+    render();
+    return true;
+  }
+
+  function clear() {
+    route = [];
+    render();
+  }
+
+  function has(id) {
+    return route.some(r => r.id === id);
+  }
+
+  function syncPopupButtons() {
+    // 현재 열려있는 팝업의 추가 버튼 상태를 route 상태와 동기화
+    document.querySelectorAll('.popup-add-btn').forEach(btn => {
+      const id = btn.dataset.pinId;
+      if (has(id)) {
+        btn.classList.add('added');
+        btn.textContent = '✓ 담김';
+      } else {
+        btn.classList.remove('added');
+        btn.textContent = '+ 내 동선에 추가';
+      }
+    });
+  }
+
+  render(); // 초기 빈 상태 렌더
+
+  return { add, addAt, removeAt, moveUp, moveDown, clear, has, getRoute: () => route.slice(), drawRouteOnMap, clearRouteLine };
+})();
+
+// 초기화 버튼 실제 연결 (2단계 alert 스텁 대체)
+document.getElementById('btn-clear-route').addEventListener('click', () => {
+  RouteManager.clear();
+});
+
+// "지도에 동선 그리기" 버튼 실제 연결 (반려 사유 수정 — 이전엔 이벤트 리스너 자체가 없었음)
+document.getElementById('btn-draw-route').addEventListener('click', () => {
+  RouteManager.drawRouteOnMap();
+});
+
+// "KML로 내보내기" — 담긴 동선을 KML 파일로 다운로드 (로그인 불필요, 클라이언트 생성)
+document.getElementById('btn-export-kml').addEventListener('click', () => {
+  const route = RouteManager.getRoute();
+  if (!route.length) { alert('먼저 장소를 담아주세요.'); return; }
+  const xmlEsc = (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const city = (document.title || '').split(' ')[0] || '';
+  const placemarks = route.map((item) => {
+    const p = (window.__ALL_PINS__ || []).find((x) => x.id === item.id);
+    if (!p) return '';
+    // ★KML 좌표는 경도,위도,고도 (lng,lat,0) 순서 — 위도,경도 아님
+    return `  <Placemark>
+    <name>${xmlEsc(p.name)}</name>
+    <description>${xmlEsc(p.description || '')}</description>
+    <Point><coordinates>${p.lng},${p.lat},0</coordinates></Point>
+  </Placemark>`;
+  }).filter(Boolean).join('\n');
+  const kml = `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+<Document>
+  <name>내 ${xmlEsc(city)} 동선</name>
+${placemarks}
+</Document>
+</kml>`;
+  const blob = new Blob([kml], { type: 'application/vnd.google-earth.kml+xml' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `내 ${city} 동선.kml`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+});
+
+// 팝업 "+ 내 동선에 추가" 버튼 클릭 위임 처리
+// (InfoWindow 콘텐츠도 열릴 때 동적으로 DOM에 붙으므로 document 레벨 위임 필요)
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('.popup-add-btn');
+  if (!btn) return;
+  if (btn.classList.contains('added')) return; // 이미 담긴 건 무시
+
+  const pinId = btn.dataset.pinId;
+  if (!pinId) {
+    console.warn('핀 id 없음 — 담기 불가');
+    return;
+  }
+  const pin = window.__ALL_PINS__ ? window.__ALL_PINS__.find(p => p.id === pinId) : null;
+  if (!pin) {
+    console.warn('핀 데이터 못 찾음:', pinId);
+    return;
+  }
+  const ok = RouteManager.add(pin);
+  if (ok) {
+    btn.classList.add('added');
+    btn.textContent = '✓ 담김';
+  }
+});
+
+// ===== 4단계: AI 추천 알고리즘 (6단계 파이프라인) =====
+const AIRecommender = (function () {
+  const TIER_WEIGHT = { landmark: 3, popular: 2, individual: 1 };
+
+  // 스타일별 카테고리 가중치
+  const STYLE_WEIGHTS = {
+    balanced: { 맛집: 1.0, 카페: 1.0, 명소: 1.0, 쇼핑: 1.0, 숙소: 1.0, 기타: 1.0 },
+    food:     { 맛집: 2.0, 카페: 1.3, 명소: 0.5, 쇼핑: 0.5, 숙소: 0.5, 기타: 0.5 },
+    landmark: { 맛집: 0.6, 카페: 0.6, 명소: 2.0, 쇼핑: 0.6, 숙소: 0.6, 기타: 0.6 },
+    cafe:     { 맛집: 1.0, 카페: 2.0, 명소: 0.5, 쇼핑: 0.5, 숙소: 0.5, 기타: 0.5 },
+  };
+
+  // 강도별 목표 핀 수
+  const INTENSITY_TARGET = { light: 5, normal: 7, hard: 11 };
+
+  function haversineKm(lat1, lng1, lat2, lng2) {
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLng = (lng2 - lng1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) ** 2 +
+              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+              Math.sin(dLng / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  // ① 스코어링
+  function scorePin(pin, style) {
+    const tier = getTier((pin.sources || []).length);
+    const cat = pin.category || '기타';
+    const tierW = TIER_WEIGHT[tier] || 1;
+    const styleW = (STYLE_WEIGHTS[style] || STYLE_WEIGHTS.balanced)[cat] ?? 1.0;
+    return tierW * styleW;
+  }
+
+  // ② 지역 클러스터링 (region 필드 기준 그룹화)
+  function clusterByRegion(pins) {
+    const clusters = {};
+    pins.forEach(p => {
+      const region = p.region || '오사카';
+      if (!clusters[region]) clusters[region] = [];
+      clusters[region].push(p);
+    });
+    return clusters;
+  }
+
+  // ③ 앵커 선정: 출발지에서 가장 가까운 region의 최고점 핀
+  function pickAnchor(origin, clusters, scored) {
+    let bestRegion = null;
+    let bestDist = Infinity;
+    for (const region in clusters) {
+      // region 대표 좌표 = 그 region 핀들의 중심점(간단 평균)
+      const pts = clusters[region];
+      const avgLat = pts.reduce((s, p) => s + p.lat, 0) / pts.length;
+      const avgLng = pts.reduce((s, p) => s + p.lng, 0) / pts.length;
+      const d = haversineKm(origin.lat, origin.lng, avgLat, avgLng);
+      if (d < bestDist) {
+        bestDist = d;
+        bestRegion = region;
+      }
+    }
+    if (!bestRegion) return null;
+    // 해당 region 내 최고 점수 핀
+    const candidates = clusters[bestRegion].slice().sort((a, b) => scored[b.id] - scored[a.id]);
+    return candidates[0] || null;
+  }
+
+  // ④ 경로 구성: 순수 거리 기준 최근접 이웃(nearest-neighbor) 휴리스틱
+  // (후보 풀은 여전히 점수 상위로 pre-filter하되, 그 안에서 방문 순서는
+  //  현재 위치에서 가장 가까운 핀 우선 — 2026-07-11 점수 편향 score/(d+ε)에서 전환)
+  function buildRoute(origin, allPins, scored, anchor, targetCount, visited = new Set()) {
+    const route = [];
+    let current = { lat: origin.lat, lng: origin.lng };
+
+    if (anchor) {
+      route.push(anchor);
+      visited.add(anchor.id);
+      current = anchor;
+    }
+
+    // 점수 상위 후보 풀 (전체의 상위권, 너무 낮은 점수는 애초에 제외)
+    const scoredList = allPins
+      .filter(p => !visited.has(p.id))
+      .map(p => ({ pin: p, score: scored[p.id] }))
+      .sort((a, b) => b.score - a.score);
+    const poolSize = Math.max(targetCount * 3, 15);
+    const pool = scoredList.slice(0, poolSize).map(x => x.pin);
+
+    while (route.length < targetCount && pool.length > 0) {
+      // 순수 거리 우선: 현재 위치에서 가장 가까운(d 최소) 미방문 핀 선택
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      pool.forEach((p, idx) => {
+        if (visited.has(p.id)) return;
+        const d = haversineKm(current.lat, current.lng, p.lat, p.lng);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = idx;
+        }
+      });
+      if (bestIdx === -1) break;
+      const next = pool[bestIdx];
+      route.push(next);
+      visited.add(next.id);
+      current = next;
+      pool.splice(bestIdx, 1);
+    }
+
+    return { route, visited };
+  }
+
+  // ④-B 앵커 근처 채우기: 각 앵커 반경 R(km) 내 미방문 후보를 가까운 순으로 앵커 옆에 삽입
+  //      (순수 거리 정렬. 부족분 remaining은 호출부에서 최근접 이웃 폴백으로 처리)
+  function fillAroundAnchors(anchorFull, allPins, visited, scored, fillCount, R) {
+    const result = [];
+    let remaining = fillCount;
+    const perAnchor = anchorFull.length ? Math.ceil(fillCount / anchorFull.length) : 0;
+    for (const anchor of anchorFull) {
+      result.push(anchor);
+      if (remaining <= 0) continue;
+      const near = allPins
+        .filter(p => !visited.has(p.id))
+        .map(p => ({ pin: p, dist: haversineKm(anchor.lat, anchor.lng, p.lat, p.lng) }))
+        .filter(x => x.dist <= R)
+        .sort((a, b) => a.dist - b.dist);
+      const take = Math.min(perAnchor, remaining, near.length);
+      for (let k = 0; k < take; k++) {
+        result.push(near[k].pin);
+        visited.add(near[k].pin.id);
+        remaining--;
+      }
+    }
+    return { result, remaining };
+  }
+
+  // ⑤ 시간대 슬롯: 명소/쇼핑 2~3개 연속 시 맛집·카페 삽입
+  function insertMealCafe(route, allPins, visited, scored) {
+    const FOOD_CATS = new Set(['맛집', '카페']);
+    const result = [];
+    let sinceLastFood = 0;
+
+    for (let i = 0; i < route.length; i++) {
+      const pin = route[i];
+      const cat = pin.category || '기타';
+      result.push(pin);
+
+      if (FOOD_CATS.has(cat)) {
+        sinceLastFood = 0;
+        continue;
+      }
+      sinceLastFood++;
+
+      // 명소/쇼핑이 2개 연속되면 근처 맛집·카페 탐색해서 삽입
+      if (sinceLastFood >= 2 && i < route.length - 1) {
+        const nearFood = allPins
+          .filter(p => !visited.has(p.id) && FOOD_CATS.has(p.category))
+          .map(p => ({ pin: p, dist: haversineKm(pin.lat, pin.lng, p.lat, p.lng) }))
+          .filter(x => x.dist <= 0.5) // 500m 이내
+          .sort((a, b) => a.dist - b.dist);
+
+        if (nearFood.length > 0) {
+          const chosen = nearFood[0].pin;
+          result.push(chosen);
+          visited.add(chosen.id);
+          sinceLastFood = 0;
+        }
+      }
+    }
+    return result;
+  }
+
+  // ⑥ 길목 보너스: 경로 구간(300m 반경) 안의 individual 등급 핀 추가
+  function addWaysideBonus(route, allPins, visited, targetCount, scored) {
+    if (route.length >= targetCount) return route; // 여유 없으면 스킵
+    const result = route.slice();
+
+    for (let i = 0; i < route.length - 1 && result.length < targetCount; i++) {
+      const a = route[i], b = route[i + 1];
+      const nearby = allPins
+        .filter(p => {
+          if (visited.has(p.id)) return false;
+          const tier = getTier((p.sources || []).length);
+          return tier === 'individual';
+        })
+        .map(p => {
+          // 구간 중점과의 거리로 근사 (선분 최근접점 계산은 과함, 중점 근사로 충분)
+          const midLat = (a.lat + b.lat) / 2;
+          const midLng = (a.lng + b.lng) / 2;
+          return { pin: p, dist: haversineKm(midLat, midLng, p.lat, p.lng) };
+        })
+        .filter(x => x.dist <= 0.3) // 300m 반경
+        .sort((x, y) => (scored[y.pin.id] || 0) - (scored[x.pin.id] || 0));
+
+      if (nearby.length > 0) {
+        const bonus = nearby[0].pin;
+        result.splice(i + 1, 0, bonus);
+        visited.add(bonus.id);
+        i++; // 삽입한 만큼 인덱스 보정
+      }
+    }
+    return result;
+  }
+
+  function generate({ origin, anchors, style, intensity, pins }) {
+    if (!pins || pins.length === 0) return [];
+
+    const targetCount = INTENSITY_TARGET[intensity] || INTENSITY_TARGET.normal;
+
+    // ① 스코어링
+    const scored = {};
+    pins.forEach(p => { scored[p.id] = scorePin(p, style); });
+
+    const anchorList = anchors || [];
+
+    // 자유담기 0개 → 기존 방식 그대로 (회귀 안전: 클러스터링 + pickAnchor 시작점 + 최근접 이웃)
+    if (anchorList.length === 0) {
+      const clusters = clusterByRegion(pins);
+      const anchor = pickAnchor(origin, clusters, scored);
+      if (!anchor) return [];
+      const { route: rawRoute, visited } = buildRoute(origin, pins, scored, anchor, targetCount);
+      const withMeals = insertMealCafe(rawRoute, pins, visited, scored);
+      return addWaysideBonus(withMeals, pins, visited, targetCount + 2, scored);
+    }
+
+    // 자유담기 ≥1 → 앵커 모드: 담긴 핀 고정, 부족분만 앵커 근처에서 채움
+    const anchorFull = anchorList.map(a => pins.find(p => p.id === a.id)).filter(Boolean);
+    const visited = new Set(anchorFull.map(p => p.id));
+    const fillCount = Math.max(0, targetCount - anchorFull.length);
+    if (fillCount === 0) return anchorFull; // 이미 목표 이상 → 추가 없음
+
+    // ④-B 앵커 근처 우선 채움 (순수 거리, 반경 1km)
+    const { result: filled, remaining } = fillAroundAnchors(anchorFull, pins, visited, scored, fillCount, 1.0);
+    let result = filled;
+
+    // 앵커 근처 후보 부족분 → 최근접 이웃 폴백 (마지막 앵커에서 이어감, visited 시드 상태)
+    if (remaining > 0) {
+      const start = anchorFull[anchorFull.length - 1] || origin;
+      const { route: tail } = buildRoute(start, pins, scored, null, remaining, visited);
+      result = result.concat(tail);
+    }
+
+    // ⑤ 맛집·카페 삽입 + ⑥ 길목 보너스 (앵커 모드에서도 유지, 순서 보존)
+    const withMeals = insertMealCafe(result, pins, visited, scored);
+    return addWaysideBonus(withMeals, pins, visited, targetCount + 2, scored);
+  }
+
+  return { generate };
+})();
+
+// ===== 2026-07-05: 로그인 + 동선 저장/불러오기 (Phase 1, JT 봉투 파이프라인과 완전 분리된 트랙) =====
+function setupSync() {
+  const FB = window.__FB__;
+  if (!FB) {
+    console.warn('Firebase 미초기화 - firebaseConfig를 확인하세요.');
+    return;
+  }
+
+  const btnLogin = document.getElementById('btn-google-login');
+  const btnLogout = document.getElementById('btn-google-logout');
+  const authUserEl = document.getElementById('auth-user');
+  const authUserName = document.getElementById('auth-user-name');
+  const syncSection = document.getElementById('sync-section');
+  const syncHint = document.getElementById('sync-hint');
+  const btnSave = document.getElementById('btn-save-route');
+  const savedListEl = document.getElementById('saved-routes-list');
+
+  let currentUser = null;
+
+  btnLogin.addEventListener('click', async () => {
+    try {
+      await FB.signInWithPopup();
+    } catch (e) {
+      console.error('로그인 실패:', e);
+      alert('로그인에 실패했습니다: ' + e.message);
+    }
+  });
+
+  btnLogout.addEventListener('click', async () => {
+    await FB.signOut();
+  });
+
+  FB.onAuthStateChanged((user) => {
+    currentUser = user;
+    if (user) {
+      btnLogin.classList.add('hidden');
+      authUserEl.classList.remove('hidden');
+      authUserName.textContent = user.displayName || user.email || '로그인됨';
+      syncSection.classList.remove('hidden');
+      syncHint.classList.add('hidden');
+      loadSavedRoutes();
+    } else {
+      btnLogin.classList.remove('hidden');
+      authUserEl.classList.add('hidden');
+      syncSection.classList.add('hidden');
+      syncHint.classList.remove('hidden');
+      savedListEl.innerHTML = '<div class="saved-routes-empty">저장된 동선이 없습니다</div>';
+    }
+  });
+
+  // 리스트에 항목이 있어야 저장 버튼 활성화 (RouteManager render()가 route 상태를 바꿀 때마다 확인)
+  function refreshSaveButtonState() {
+    const route = RouteManager.getRoute();
+    btnSave.disabled = !currentUser || route.length === 0;
+  }
+  // route-list DOM 변화를 감지해서 저장 버튼 상태 갱신 (RouteManager 내부 상태에 직접 훅 없이 폴링 대신 MutationObserver 사용)
+  new MutationObserver(refreshSaveButtonState).observe(
+    document.getElementById('route-list'), { childList: true, subtree: true }
+  );
+
+  btnSave.addEventListener('click', async () => {
+    if (!currentUser) return;
+    const route = RouteManager.getRoute();
+    if (route.length === 0) return;
+
+    const name = prompt('이 동선의 이름을 입력하세요', `오사카 동선 (${route.length}곳)`);
+    if (!name) return; // 취소 시 저장 안 함
+
+    btnSave.disabled = true;
+    btnSave.textContent = '저장 중...';
+    try {
+      const routeId = 'route_' + Date.now();
+      const ref = FB.doc(FB.collection(FB.db, 'users', currentUser.uid, 'routes'), routeId);
+      await FB.setDoc(ref, {
+        name,
+        city: 'osaka', // 2026-07-05 시점 단일 도시. 도시선택 UI 붙으면 동적으로 교체 예정.
+        pins: route, // {id, name, region, category}
+        createdAt: FB.serverTimestamp(),
+      });
+      await loadSavedRoutes();
+    } catch (e) {
+      console.error('저장 실패:', e);
+      alert('저장에 실패했습니다: ' + e.message);
+    } finally {
+      btnSave.textContent = '내 동선 저장';
+      refreshSaveButtonState();
+    }
+  });
+
+  async function loadSavedRoutes() {
+    if (!currentUser) return;
+    savedListEl.innerHTML = '<div class="saved-routes-empty">불러오는 중...</div>';
+    try {
+      const snap = await FB.getDocs(FB.collection(FB.db, 'users', currentUser.uid, 'routes'));
+      if (snap.empty) {
+        savedListEl.innerHTML = '<div class="saved-routes-empty">저장된 동선이 없습니다</div>';
+        return;
+      }
+      const docs = [];
+      snap.forEach(d => docs.push({ id: d.id, ...d.data() }));
+      // 최신순 정렬 (createdAt이 서버 타임스탬프라 클라이언트 캐시 중엔 null일 수 있음 - 방어)
+      docs.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+
+      savedListEl.innerHTML = docs.map(d => `
+        <div class="saved-route-card" data-id="${d.id}">
+          <div class="saved-route-info">
+            <div class="saved-route-name">${d.name}</div>
+            <div class="saved-route-meta">${(d.pins || []).length}곳 · ${d.city || '오사카'}</div>
+          </div>
+          <button class="saved-route-delete" data-id="${d.id}" title="삭제">×</button>
+        </div>
+      `).join('');
+
+      savedListEl.querySelectorAll('.saved-route-card').forEach(card => {
+        card.addEventListener('click', (e) => {
+          if (e.target.classList.contains('saved-route-delete')) return;
+          const doc_ = docs.find(x => x.id === card.dataset.id);
+          if (doc_) loadRouteIntoUI(doc_);
+        });
+      });
+      savedListEl.querySelectorAll('.saved-route-delete').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (!confirm('이 동선을 삭제할까요?')) return;
+          await FB.deleteDoc(FB.doc(FB.collection(FB.db, 'users', currentUser.uid, 'routes'), btn.dataset.id));
+          await loadSavedRoutes();
+        });
+      });
+    } catch (e) {
+      console.error('불러오기 실패:', e);
+      savedListEl.innerHTML = '<div class="saved-routes-empty">불러오기 실패</div>';
+    }
+  }
+
+  function loadRouteIntoUI(savedDoc) {
+    RouteManager.clear();
+    (savedDoc.pins || []).forEach(p => {
+      const fullPin = window.__ALL_PINS__ ? window.__ALL_PINS__.find(x => x.id === p.id) : null;
+      // 저장된 핀이 현재 pins.json에 없을 수도 있음(핀 갱신으로 사라진 경우) - 있으면 원본으로, 없으면 저장된 최소정보로
+      RouteManager.add(fullPin || p);
+    });
+  }
+}
+
+// Firebase 모듈이 이미 로드됐으면 즉시 실행, 아직이면 로드 완료 이벤트를 기다림
+if (window.__FB__) {
+  setupSync();
+} else {
+  window.addEventListener('firebase-ready', setupSync, { once: true });
+}
+</script>
+</body>
+</html>
