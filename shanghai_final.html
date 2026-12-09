@@ -1,0 +1,2763 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<!-- SNAPSHOT_HASH: 4a1c911388b11dc1 -->
+
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>상하이 블로거 추천 핀 지도</title>
+<script async src="https://maps.googleapis.com/maps/api/js?key=AIzaSyB-_-bKEqe3CpqvyDWrhdXYfoEvpY7TVsM&libraries=marker&callback=initMap"></script>
+<!-- Firebase SDK (2026-07-05 추가: 로그인 동기화 Phase 1) -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-app.js";
+  import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged }
+    from "https://www.gstatic.com/firebasejs/10.13.0/firebase-auth.js";
+  import { getFirestore, collection, doc, setDoc, getDocs, deleteDoc, serverTimestamp }
+    from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
+
+  // ===== Firebase 설정 (2026-07-05 실제 프로젝트 값 반영: travel-pinmap) =====
+  const firebaseConfig = {
+    apiKey: "AIzaSyAMomwN8AC4YA9B4U98W1KKBGKsmap3yFE",
+    authDomain: "travel-pinmap.firebaseapp.com",
+    projectId: "travel-pinmap",
+    storageBucket: "travel-pinmap.firebasestorage.app",
+    messagingSenderId: "98787196355",
+    appId: "1:98787196355:web:388309a7ec349bee005176",
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+  const provider = new GoogleAuthProvider();
+
+  // 전역(window)에 노출 - 아래쪽 일반 <script> 블록(모듈 아님)에서 호출하기 위함
+  window.__FB__ = {
+    auth, db, provider,
+    signInWithPopup: () => signInWithPopup(auth, provider),
+    signOut: () => signOut(auth),
+    onAuthStateChanged: (cb) => onAuthStateChanged(auth, cb),
+    collection, doc, setDoc, getDocs, deleteDoc, serverTimestamp,
+  };
+  // Firebase는 네트워크로 비동기 로드되므로, 아래쪽 일반 스크립트가 먼저 실행될 수 있음.
+  // 이벤트로 로드 완료를 알려서 경쟁 상태(race condition) 방지.
+  window.dispatchEvent(new Event('firebase-ready'));
+</script>
+<style>
+  /* 색상 토큰 — 밝은 테마 (2026-07-11 적용) */
+  :root {
+    --bg-primary: #ffffff;
+    --bg-panel: #f8f9fa;
+    --bg-panel-alt: #f1f3f5;
+    --text-primary: #1a1a2e;
+    --text-secondary: #64748b;
+    --text-tertiary: #94a3b8;
+    --accent-landmark: #2563eb;
+    --accent-popular: #f59e0b;
+    --accent-individual: #64748b;
+    --accent-hover: #1d4ed8;
+    --accent-alpha: rgba(37, 99, 235, 0.15);
+    --success: #16a34a;
+    --border: #e2e8f0;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    font-family: 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  header {
+    padding: 10px 16px;
+    background: var(--bg-primary);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 1000;
+    flex-shrink: 0;
+  }
+
+  .header-top {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  .logo {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+    color: var(--text-primary);
+  }
+
+  .logo span { color: var(--accent-landmark); }
+
+  .stats {
+    display: flex;
+    gap: 14px;
+    font-size: 11px;
+    color: var(--text-tertiary);
+  }
+
+  .stats b { color: var(--text-primary); }
+  .stats .landmark { color: var(--accent-landmark); }
+  .stats .popular { color: var(--accent-popular); }
+
+  .filters {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .filter-label {
+    font-size: 10px;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-right: 4px;
+  }
+
+  .filter-btn {
+    padding: 4px 10px;
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-tertiary);
+    font-size: 11px;
+    cursor: pointer;
+    transition: all 0.15s;
+    font-family: inherit;
+    white-space: nowrap;
+  }
+
+  .filter-btn.active {
+    background: var(--accent-landmark);
+    border-color: var(--accent-landmark);
+    color: #fff;
+  }
+
+  .filter-btn:hover:not(.active) {
+    border-color: var(--border);
+    color: var(--text-primary);
+  }
+
+  .filter-divider {
+    width: 1px;
+    height: 20px;
+    background: var(--bg-panel-alt);
+    margin: 0 4px;
+  }
+
+  #map {
+    flex: 1;
+    background: var(--bg-panel);
+    min-width: 0;
+    min-height: 0;
+  }
+
+  /* ===== 좌우 분할 레이아웃 (1단계 뼈대) ===== */
+  .workspace {
+    flex: 1;
+    display: flex;
+    flex-direction: row;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .side-panel {
+    /* 데스크톱: 20% 폭, 단 최소 280px 보장 */
+    width: 20%;
+    min-width: 280px;
+    max-width: 50%;
+    background: var(--bg-panel-alt);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    flex-shrink: 0;
+  }
+
+  /* 드래그 분할선 */
+  .resizer {
+    width: 5px;
+    background: var(--bg-panel-alt);
+    cursor: col-resize;
+    flex-shrink: 0;
+    transition: background 0.15s;
+    position: relative;
+  }
+
+  .resizer:hover,
+  .resizer.dragging {
+    background: var(--accent-landmark);
+  }
+
+  /* 분할선 잡기 편하게 히트박스 확장 */
+  .resizer::before {
+    content: '';
+    position: absolute;
+    left: -4px;
+    right: -4px;
+    top: 0;
+    bottom: 0;
+  }
+
+  /* 좌측 패널 placeholder (2단계에서 내용 채움) */
+  .panel-placeholder {
+    padding: 16px;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 1.6;
+  }
+
+  /* ===== 2단계: 좌측 패널 3섹션 UI ===== */
+
+  /* 섹션 1 — 모드 탭 */
+  .mode-tabs {
+    display: flex;
+    gap: 6px;
+    padding: 14px 14px 10px;
+    flex-shrink: 0;
+  }
+
+  .mode-tab {
+    flex: 1;
+    padding: 9px 8px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    color: var(--text-tertiary);
+    font-size: 12.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    text-align: center;
+    transition: all 0.15s;
+  }
+
+  .mode-tab:hover {
+    border-color: var(--border);
+    color: var(--text-tertiary);
+  }
+
+  .mode-tab.active {
+    background: var(--accent-landmark);
+    border-color: var(--accent-landmark);
+    color: #fff;
+  }
+
+  /* 섹션 구분선 */
+  .panel-divider {
+    height: 1px;
+    background: var(--bg-panel-alt);
+    margin: 0 14px;
+    flex-shrink: 0;
+  }
+
+  /* 섹션 2 — 모드별 본문 */
+  .mode-body {
+    padding: 14px;
+    flex-shrink: 0;
+  }
+
+  .mode-body.hidden {
+    display: none;
+  }
+
+  .free-mode-hint {
+    font-size: 12.5px;
+    color: var(--text-tertiary);
+    line-height: 1.7;
+    background: var(--bg-panel);
+    border: 1px dashed var(--border);
+    border-radius: 8px;
+    padding: 12px;
+  }
+
+  .field-group {
+    margin-bottom: 14px;
+  }
+
+  .field-group:last-child {
+    margin-bottom: 0;
+  }
+
+  .field-label {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    font-weight: 600;
+    margin-bottom: 7px;
+    letter-spacing: 0.2px;
+  }
+
+  .field-btn {
+    width: 100%;
+    padding: 9px 10px;
+    background: var(--bg-panel);
+    border: 1.5px solid var(--accent-landmark);
+    border-radius: 7px;
+    color: var(--text-primary);
+    font-size: 12.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.15s;
+    box-shadow: 0 0 0 rgba(37, 99, 235, 0.4);
+  }
+
+  .field-btn:hover {
+    border-color: var(--accent-hover);
+    background: var(--bg-panel-alt);
+    box-shadow: 0 0 8px rgba(37, 99, 235, 0.3);
+  }
+
+  .field-btn.selected {
+    border-color: var(--accent-landmark);
+    color: var(--text-primary);
+    background: var(--bg-panel-alt);
+  }
+
+  .field-btn .field-btn-icon {
+    color: var(--accent-landmark);
+    margin-right: 4px;
+  }
+
+  .option-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .option-chip {
+    padding: 8px 6px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    color: var(--text-tertiary);
+    font-size: 12px;
+    font-family: inherit;
+    cursor: pointer;
+    text-align: center;
+    transition: all 0.15s;
+  }
+
+  .option-chip:hover {
+    border-color: var(--border);
+    color: var(--text-tertiary);
+  }
+
+  .option-chip.selected {
+    background: var(--accent-landmark);
+    border-color: var(--accent-landmark);
+    color: #fff;
+    font-weight: 600;
+  }
+
+  .option-row {
+    display: flex;
+    gap: 6px;
+  }
+
+  .option-row .option-chip {
+    flex: 1;
+  }
+
+  /* AI 세부 옵션 접이식 (2026-07-11: 동선 리스트 공간 확보 — 기본 접힘) */
+  .ai-options {
+    margin-bottom: 4px;
+  }
+  .ai-options > summary {
+    list-style: none;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    padding: 8px 10px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    user-select: none;
+  }
+  .ai-options > summary::-webkit-details-marker { display: none; }
+  .ai-options > summary:hover { border-color: var(--accent-landmark); color: var(--text-primary); }
+  .ai-options-arrow { font-size: 10px; transition: transform 0.15s; }
+  .ai-options[open] > summary { margin-bottom: 10px; }
+  .ai-options[open] .ai-options-arrow { transform: rotate(180deg); }
+
+  .generate-btn {
+    width: 100%;
+    padding: 11px;
+    margin-top: 14px;
+    background: var(--accent-landmark);
+    border: none;
+    border-radius: 8px;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+
+  .generate-btn:hover {
+    background: var(--accent-hover);
+  }
+
+  .generate-btn:disabled {
+    background: var(--bg-panel-alt);
+    color: var(--text-secondary);
+    cursor: not-allowed;
+  }
+
+  /* 섹션 3 — 동선 리스트 */
+  .route-section {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 14px;
+  }
+
+  .route-section-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+    flex-shrink: 0;
+  }
+
+  .route-section-title {
+    font-size: 12px;
+    color: var(--text-tertiary);
+    font-weight: 600;
+  }
+
+  .route-clear-btn {
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 11px;
+    cursor: pointer;
+    font-family: inherit;
+    text-decoration: underline;
+  }
+
+  .route-clear-btn:hover {
+    color: var(--accent-landmark);
+  }
+
+  .route-list {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 200px;
+  }
+
+  .route-empty {
+    color: var(--text-secondary);
+    font-size: 12px;
+    text-align: center;
+    padding: 24px 8px;
+    line-height: 1.6;
+  }
+
+  .route-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 10px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    transition: border-color 0.15s, opacity 0.15s, transform 0.15s;
+  }
+
+  .route-card-drag-handle {
+    color: var(--text-secondary);
+    font-size: 14px;
+    cursor: grab;
+    flex-shrink: 0;
+    padding: 0 2px;
+    line-height: 1;
+    user-select: none;
+  }
+
+  .route-card-drag-handle:active {
+    cursor: grabbing;
+  }
+
+  .route-card.dragging {
+    opacity: 0.4;
+    border-color: var(--accent-landmark);
+  }
+
+  .route-card.drag-over {
+    border-color: var(--accent-landmark);
+    border-style: dashed;
+    transform: scale(1.02);
+  }
+
+  .route-card-num {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--accent-landmark);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .route-card-info {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .route-card-name {
+    font-size: 12.5px;
+    color: var(--text-primary);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .route-card-meta {
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+    margin-top: 1px;
+  }
+
+  .route-card-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .route-card-btn {
+    width: 20px;
+    height: 16px;
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 10px;
+    line-height: 1;
+    padding: 0;
+  }
+
+  .route-card-btn:hover {
+    color: var(--accent-landmark);
+  }
+
+  .route-card-remove {
+    width: 20px;
+    height: 20px;
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 14px;
+    flex-shrink: 0;
+  }
+
+  .route-card-remove:hover {
+    color: var(--accent-landmark);
+  }
+
+  .route-summary {
+    flex-shrink: 0;
+    padding: 10px 0 4px;
+    font-size: 11.5px;
+    color: var(--text-tertiary);
+    border-top: 1px solid var(--border);
+    margin-top: 8px;
+  }
+
+  .route-summary b {
+    color: var(--accent-popular);
+  }
+
+  .route-action-btn {
+    width: 100%;
+    padding: 10px;
+    margin-top: 8px;
+    background: transparent;
+    border: 1px solid var(--accent-landmark);
+    border-radius: 8px;
+    color: var(--accent-landmark);
+    font-size: 12.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .route-action-btn:hover {
+    background: var(--accent-landmark);
+    color: #fff;
+  }
+
+  .route-action-btn:disabled {
+    border-color: var(--border);
+    color: var(--text-secondary);
+    cursor: not-allowed;
+    background: transparent;
+  }
+
+  /* ===== 3단계: 팝업 "동선에 추가" 버튼 ===== */
+  .popup-gmaps-link {
+    display: block;
+    margin-top: 6px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--accent-landmark);
+    text-decoration: none;
+    padding: 6px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .popup-gmaps-link:hover {
+    border-color: var(--accent-landmark);
+    background: var(--accent-alpha);
+  }
+  .route-card-gmaps {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+    font-size: 12px;
+    line-height: 1;
+    padding: 2px 3px;
+    opacity: 0.6;
+    flex-shrink: 0;
+  }
+  .route-card-gmaps:hover { opacity: 1; }
+
+  .popup-add-btn {
+    width: 100%;
+    margin-top: 8px;
+    padding: 7px 10px;
+    background: transparent;
+    border: 1px solid var(--accent-landmark);
+    border-radius: 6px;
+    color: var(--accent-landmark);
+    font-size: 11.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .popup-add-btn:hover {
+    background: var(--accent-landmark);
+    color: #fff;
+  }
+
+  .popup-add-btn.added {
+    background: var(--bg-panel-alt);
+    border-color: var(--border);
+    color: var(--text-tertiary);
+    cursor: default;
+  }
+
+  .popup-add-btn.added:hover {
+    background: var(--bg-panel-alt);
+    color: var(--text-tertiary);
+  }
+
+  /* ===== 4단계: 출발지 선택 모드 + AI 추천 ===== */
+  #map.picking-origin {
+    cursor: crosshair;
+  }
+
+  .field-btn.picking {
+    border-color: var(--accent-popular);
+    color: var(--accent-popular);
+    animation: origin-pulse 1s ease-in-out infinite;
+  }
+
+  @keyframes origin-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.6; }
+  }
+
+  .field-btn.origin-set {
+    border-color: var(--success);
+    color: var(--success);
+  }
+
+  /* ===== 반응형: 좁은 화면(<768px)은 상하 분할(바텀시트) ===== */
+  @media (max-width: 767px) {
+    .workspace {
+      flex-direction: column;
+      position: relative;
+    }
+
+    #map {
+      flex: 1;
+      min-height: 0;
+    }
+
+    /* 좌측 패널 → 하단 바텀시트로 변신 */
+    .side-panel {
+      width: 100%;
+      min-width: 0;
+      max-width: none;
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      /* 기본: 손잡이만 보이게 접힘 */
+      height: 45vh;
+      max-height: 45vh;
+      transform: translateY(calc(100% - 44px));
+      transition: transform 0.25s ease;
+      border-right: none;
+      border-top: 1px solid var(--border);
+      border-radius: 12px 12px 0 0;
+      box-shadow: 0 -4px 20px rgba(0,0,0,0.5);
+      z-index: 1200;
+    }
+
+    .side-panel.expanded {
+      transform: translateY(0);
+    }
+
+    /* 바텀시트 손잡이 */
+    .sheet-handle {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 44px;
+      flex-shrink: 0;
+      cursor: pointer;
+      gap: 8px;
+      color: var(--text-tertiary);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .sheet-handle::before {
+      content: '';
+      width: 36px;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--bg-panel-alt);
+      position: absolute;
+      top: 8px;
+    }
+
+    /* 모바일에선 드래그 리사이저 숨김 */
+    .resizer {
+      display: none;
+    }
+  }
+
+  /* 데스크톱에선 바텀시트 손잡이 숨김 */
+  @media (min-width: 768px) {
+    .sheet-handle {
+      display: none;
+    }
+  }
+
+  /* Google Maps InfoWindow 다크 테마 — .gm-style-iw-* 는 Google이 공식 문서화하지 않은 내부 클래스명이라
+     Maps JS API 버전이 올라가면 깨질 수 있음. 실제 브라우저에서 렌더링 확인 필요. */
+  .gm-style .gm-style-iw-c {
+    background: var(--bg-panel-alt) !important;
+    border: 1px solid var(--border) !important;
+    border-radius: 8px !important;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.6) !important;
+    padding: 0 !important;
+  }
+
+  .gm-style .gm-style-iw-d {
+    background: transparent !important;
+    color: var(--text-primary) !important;
+    margin: 14px 16px;
+    min-width: 220px;
+    max-width: 300px;
+    overflow: auto !important;
+  }
+
+  .gm-style .gm-style-iw-t::after {
+    background: var(--bg-panel-alt) !important;
+    box-shadow: -2px 2px 2px 0 rgba(0,0,0,0.3) !important;
+  }
+
+  /* 닫기(X) 버튼 — 밝은 배경에선 기본(어두운) 아이콘이 잘 보이므로 반전 제거 */
+  .gm-style-iw button.gm-ui-hover-effect {
+    opacity: 0.7;
+  }
+
+  .popup-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 6px;
+    padding-right: 30px; /* Google 닫기(X) 버튼 자리 확보 → 썸네일이 X 왼쪽에 위치(겹침 방지) */
+  }
+  .popup-header-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .popup-thumb {
+    width: 84px;
+    height: 84px;
+    flex-shrink: 0;
+    object-fit: cover;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-panel-alt);
+  }
+
+  .popup-tier {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    padding: 2px 6px;
+    border-radius: 3px;
+  }
+
+  .popup-tier.landmark { background: var(--accent-landmark); color: #fff; }
+  .popup-tier.popular { background: var(--bg-panel-alt); color: #b45309; }
+  .popup-tier.individual { background: var(--bg-panel-alt); color: var(--text-secondary); }
+
+  .popup-category {
+    font-size: 10px;
+    color: var(--text-tertiary);
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+  }
+
+  .popup-name {
+    font-size: 15px;
+    font-weight: 700;
+    margin-bottom: 6px;
+    line-height: 1.3;
+  }
+
+  .popup-description {
+    font-size: 12.5px;
+    color: var(--text-primary);
+    line-height: 1.55;
+    margin: 8px 0 10px;
+    padding: 8px 10px;
+    background: rgba(37, 99, 235, 0.08);
+    border-left: 2px solid var(--accent-landmark);
+    border-radius: 0 4px 4px 0;
+  }
+
+  .popup-recommend {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    margin-bottom: 8px;
+  }
+
+  .popup-recommend b { color: var(--accent-landmark); }
+
+  .popup-context {
+    font-size: 12px;
+    color: var(--text-tertiary);
+    line-height: 1.5;
+    margin-bottom: 10px;
+    border-left: 2px solid var(--border);
+    padding-left: 8px;
+  }
+
+  .popup-sources {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 8px;
+  }
+
+  .popup-source-link {
+    font-size: 10px;
+    color: var(--accent-landmark);
+    text-decoration: none;
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+  }
+
+  .popup-source-link:hover {
+    color: var(--accent-hover);
+    border-color: var(--border);
+  }
+
+  .pin-count-badge {
+    position: fixed;
+    bottom: 16px;
+    right: 16px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 11px;
+    color: var(--text-tertiary);
+    z-index: 999;
+  }
+
+  .pin-count-badge b { color: var(--accent-landmark); }
+
+  /* ===== 2026-07-05: 로그인 위젯 ===== */
+  .auth-widget {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .auth-login-btn {
+    padding: 7px 14px;
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    color: var(--text-tertiary);
+    font-size: 12px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .auth-login-btn:hover {
+    border-color: var(--accent-landmark);
+    color: var(--text-primary);
+  }
+
+  .auth-user {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-tertiary);
+  }
+
+  .auth-user.hidden {
+    display: none;
+  }
+
+  .auth-logout-btn {
+    padding: 4px 10px;
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text-tertiary);
+    font-size: 11px;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .auth-logout-btn:hover {
+    border-color: var(--accent-landmark);
+    color: var(--accent-landmark);
+  }
+
+  /* ===== 2026-07-05: 동선 저장/불러오기 ===== */
+  .sync-section.hidden,
+  .sync-hint.hidden {
+    display: none;
+  }
+
+  .sync-hint {
+    margin-top: 10px;
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+    text-align: center;
+  }
+
+  .saved-routes-title {
+    margin-top: 10px;
+    margin-bottom: 6px;
+    font-size: 11px;
+    color: var(--text-tertiary);
+    font-weight: 600;
+  }
+
+  .saved-routes-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 160px;
+    overflow-y: auto;
+  }
+
+  .saved-routes-empty {
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    text-align: center;
+    padding: 10px 4px;
+  }
+
+  .saved-route-card {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 9px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    cursor: pointer;
+  }
+
+  .saved-route-card:hover {
+    border-color: var(--accent-landmark);
+  }
+
+  .saved-route-info {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .saved-route-name {
+    font-size: 12px;
+    color: var(--text-primary);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .saved-route-meta {
+    font-size: 10px;
+    color: var(--text-tertiary);
+  }
+
+  .saved-route-delete {
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+
+  .saved-route-delete:hover {
+    color: var(--accent-landmark);
+  }
+
+  /* Leaflet 줌 컨트롤/attribution 커스텀 스타일은 삭제 — Leaflet을 더 이상 쓰지 않아 해당 DOM 자체가
+     없음. Google Maps는 자체 기본 줌 컨트롤·저작권 표기를 자체 렌더링하며 disableDefaultUI를 켜지
+     않았으므로 기본 UI가 그대로 노출됨(별도 다크 테마 재적용은 이번 범위 밖). */
+
+  @keyframes landmark-pulse {
+    0%, 100% { box-shadow: 0 0 12px rgba(37, 99, 235, 0.6), 0 0 4px rgba(37, 99, 235, 0.9); }
+    50% { box-shadow: 0 0 18px rgba(37, 99, 235, 0.9), 0 0 6px rgba(37, 99, 235, 1); }
+  }
+
+  /* 검색창 */
+  .search-wrapper {
+    position: relative;
+    flex: 0 0 auto;
+    width: 280px;
+    max-width: 100%;
+  }
+
+  .search-input {
+    width: 100%;
+    padding: 6px 30px 6px 32px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    color: var(--text-primary);
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+
+  .search-input:focus {
+    border-color: var(--accent-landmark);
+  }
+
+  .search-input::placeholder {
+    color: var(--text-secondary);
+  }
+
+  .search-icon {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-secondary);
+    font-size: 12px;
+    pointer-events: none;
+  }
+
+  .search-clear {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: none;
+    border: none;
+    color: var(--text-secondary);
+    font-size: 14px;
+    cursor: pointer;
+    padding: 2px 4px;
+    display: none;
+  }
+
+  .search-clear:hover {
+    color: var(--text-primary);
+  }
+
+  .search-clear.visible {
+    display: block;
+  }
+
+  /* 자동완성 드롭다운 */
+  .search-dropdown {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    background: var(--bg-panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    max-height: 320px;
+    overflow-y: auto;
+    z-index: 1500;
+    display: none;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+  }
+
+  .search-dropdown.visible {
+    display: block;
+  }
+
+  .search-result {
+    padding: 8px 12px;
+    cursor: pointer;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .search-result:last-child {
+    border-bottom: none;
+  }
+
+  .search-result:hover,
+  .search-result.active {
+    background: var(--bg-panel-alt);
+  }
+
+  .search-result-tier {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
+  .search-result-tier.landmark { background: var(--accent-landmark); }
+  .search-result-tier.popular { background: var(--accent-popular); }
+  .search-result-tier.individual { background: var(--text-secondary); }
+
+  .search-result-content {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .search-result-name {
+    font-size: 12.5px;
+    color: var(--text-primary);
+    font-weight: 600;
+    margin-bottom: 2px;
+  }
+
+  .search-result-meta {
+    font-size: 10px;
+    color: var(--text-tertiary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .search-result-meta b { color: var(--accent-popular); font-weight: 500; }
+
+  .search-no-result {
+    padding: 16px;
+    text-align: center;
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+
+  /* 검색 매치 하이라이트 */
+  .search-match {
+    color: var(--accent-landmark);
+    font-weight: 700;
+  }
+
+</style>
+</head>
+<body>
+
+<header>
+  <div class="header-top">
+    <div class="logo">상하이 <span>블로거 핀</span></div>
+    <div class="stats">
+      <span>총 <b id="total-count">-</b>개</span>
+      <span><span class="landmark">●</span> 랜드마크 <b id="landmark-count">-</b></span>
+      <span><span class="popular">●</span> 인기 <b id="popular-count">-</b></span>
+      <span>● 개별 <b id="individual-count">-</b></span>
+    </div>
+    <div class="search-wrapper">
+      <span class="search-icon">🔍</span>
+      <input
+        type="text"
+        class="search-input"
+        id="search-input"
+        placeholder="장소 검색 (예: 도톤보리, 와규, 호텔)"
+        autocomplete="off"
+      />
+      <button class="search-clear" id="search-clear" type="button" aria-label="지우기">×</button>
+      <div class="search-dropdown" id="search-dropdown"></div>
+    </div>
+    <div class="auth-widget" id="auth-widget">
+      <button class="auth-login-btn" id="btn-google-login">Google 로그인</button>
+      <div class="auth-user hidden" id="auth-user">
+        <span id="auth-user-name"></span>
+        <button class="auth-logout-btn" id="btn-google-logout">로그아웃</button>
+      </div>
+    </div>
+  </div>
+  <div class="filters">
+    <span class="filter-label">등급</span>
+    <button class="filter-btn active" data-tier="all">전체</button>
+    <button class="filter-btn" data-tier="landmark">랜드마크</button>
+    <button class="filter-btn" data-tier="popular">인기</button>
+    <button class="filter-btn" data-tier="individual">개별</button>
+    <span class="filter-divider"></span>
+    <span class="filter-label">종목</span>
+    <button class="filter-btn active" data-category="all">전체</button>
+    <button class="filter-btn" data-category="맛집">맛집</button>
+    <button class="filter-btn" data-category="카페">카페</button>
+    <button class="filter-btn" data-category="명소">명소</button>
+    <button class="filter-btn" data-category="쇼핑">쇼핑</button>
+    <button class="filter-btn" data-category="숙소">숙소</button>
+    <button class="filter-btn" data-category="기타">기타</button>
+  </div>
+</header>
+
+<div class="workspace">
+  <aside class="side-panel" id="side-panel">
+    <div class="sheet-handle" id="sheet-handle">
+      <span>내 동선 만들기</span>
+    </div>
+
+    <!-- 섹션 1: 모드 탭 -->
+    <div class="mode-tabs">
+      <button class="mode-tab active" id="tab-free" data-mode="free">자유 담기</button>
+      <button class="mode-tab" id="tab-ai" data-mode="ai">AI 추천</button>
+    </div>
+
+    <div class="panel-divider"></div>
+
+    <!-- 섹션 2: 모드별 본문 -->
+    <div class="mode-body" id="mode-body-free">
+      <div class="free-mode-hint">
+        지도의 핀을 클릭하고 팝업에서 <b style="color:#e8a672">"내 동선에 추가"</b>를 눌러보세요.
+      </div>
+    </div>
+
+    <div class="mode-body hidden" id="mode-body-ai">
+      <div class="field-group">
+        <div class="field-label">출발지</div>
+        <button class="field-btn" id="btn-set-origin">
+          <span class="field-btn-icon">📍</span><span id="origin-label">지도에서 출발지 찍기</span>
+        </button>
+      </div>
+
+      <details class="ai-options">
+        <summary>세부 옵션 (스타일·강도)<span class="ai-options-arrow">▾</span></summary>
+      <div class="field-group">
+        <div class="field-label">여행 스타일</div>
+        <div class="option-grid" id="style-options">
+          <button class="option-chip selected" data-style="balanced">균형</button>
+          <button class="option-chip" data-style="food">맛집투어</button>
+          <button class="option-chip" data-style="landmark">명소중심</button>
+          <button class="option-chip" data-style="cafe">카페산책</button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <div class="field-label">강도</div>
+        <div class="option-row" id="intensity-options">
+          <button class="option-chip" data-intensity="light">샤방<br>4~5곳</button>
+          <button class="option-chip selected" data-intensity="normal">보통<br>6~8곳</button>
+          <button class="option-chip" data-intensity="hard">하드코어<br>9~12곳</button>
+        </div>
+      </div>
+      </details>
+
+      <button class="generate-btn" id="btn-generate-route">동선 생성</button>
+    </div>
+
+    <div class="panel-divider"></div>
+
+    <!-- 섹션 3: 동선 리스트 (공통) -->
+    <div class="route-section">
+      <div class="route-section-header">
+        <span class="route-section-title">내 동선</span>
+        <button class="route-clear-btn" id="btn-clear-route">초기화</button>
+      </div>
+      <div class="route-list" id="route-list">
+        <div class="route-empty" id="route-empty">
+          아직 담긴 장소가 없습니다
+        </div>
+      </div>
+      <div class="route-summary" id="route-summary" style="display:none">
+        총 <b id="route-count">0</b>곳 · 예상 이동 <b id="route-distance">-</b>
+      </div>
+      <button class="route-action-btn" id="btn-draw-route" disabled>지도에 동선 그리기</button>
+      <button class="route-action-btn" id="btn-export-kml">KML로 내보내기</button>
+
+      <!-- 2026-07-05: 동선 저장/불러오기 (로그인 시에만 보임) -->
+      <div class="sync-section hidden" id="sync-section">
+        <div class="panel-divider" style="margin: 12px 0;"></div>
+        <button class="route-action-btn" id="btn-save-route" disabled>내 동선 저장</button>
+        <div class="saved-routes-title">저장된 동선</div>
+        <div class="saved-routes-list" id="saved-routes-list">
+          <div class="saved-routes-empty">저장된 동선이 없습니다</div>
+        </div>
+      </div>
+      <div class="sync-hint" id="sync-hint">로그인하면 동선을 저장하고 다른 기기에서도 불러올 수 있습니다</div>
+    </div>
+  </aside>
+  <div class="resizer" id="resizer"></div>
+  <div id="map"></div>
+</div>
+
+<div class="pin-count-badge">표시 <b id="visible-count">-</b>개 · 스냅샷 <span id="snapshot-date">-</span></div>
+
+<script>
+function getTier(count) {
+  if (count >= 8) return 'landmark';
+  if (count >= 3) return 'popular';
+  return 'individual';
+}
+
+function getTierLabel(tier) {
+  return { landmark: '랜드마크', popular: '인기', individual: '개별' }[tier];
+}
+
+function makeMarkerContent(tier) {
+  // AdvancedMarkerElement는 content로 DOM 엘리먼트를 받음. 기존 divIcon의 iconAnchor 중앙 정렬을
+  // translate(-50%,-50%)로 근사 재현 — 정확한 앵커 오프셋은 실제 브라우저 확인 필요(공식 문서에 명시된
+  // 기본 앵커 기준점이 없어 Google 샘플의 translate 보정 기법을 따름).
+  const wrapper = document.createElement('div');
+  wrapper.style.transform = 'translate(-50%, -50%)';
+  if (tier === 'landmark') {
+    wrapper.innerHTML = `<div style="
+      width:22px;height:22px;
+      border-radius:50%;
+      background:var(--accent-landmark);
+      border:2px solid var(--accent-hover);
+      animation: landmark-pulse 2.5s ease-in-out infinite;
+      position: relative;
+    "><div style="
+      position:absolute; top:50%; left:50%; transform:translate(-50%,-50%);
+      color:#fff; font-size:12px; font-weight:900;
+    ">★</div></div>`;
+  } else if (tier === 'popular') {
+    wrapper.innerHTML = `<div style="
+      width:16px;height:16px;
+      border-radius:50%;
+      background:var(--accent-popular);
+      border:2px solid #b45309;
+      box-shadow:0 0 6px rgba(245,158,11,0.55);
+    "></div>`;
+  } else {
+    wrapper.innerHTML = `<div style="
+      width:10px;height:10px;
+      border-radius:50%;
+      background:var(--accent-individual);
+      border:1px solid var(--text-tertiary);
+    "></div>`;
+  }
+  return wrapper;
+}
+
+let map;
+// Google Maps 비동기 로드(콜백=initMap) 완료를 기다려야 하는 코드가 이 Promise를 await/then 하면
+// map이 undefined인 채로 실행되는 레이스 컨디션을 피할 수 있음
+let mapReadyResolve;
+const mapReadyPromise = new Promise(r => mapReadyResolve = r);
+
+function initMap() {
+  // 다크 테마는 4단계 이후 Styled Maps JSON을 styles 배열로 추가해 별도 적용 예정 — 지금은 기본 스타일 유지
+  map = new google.maps.Map(document.getElementById('map'), {
+    center: { lat: 34.6937, lng: 135.5023 },
+    zoom: 13,
+    mapId: '75d54d98b81e458d40b6367c', // Advanced Markers 사용에 필수 — 지도 관리 목록에서 확인된 실제 Map ID
+  });
+  mapReadyResolve(map);
+}
+
+let allMarkers = [];
+let activeInfoWindow = null; // 현재 열린 InfoWindow (다른 마커/지도 클릭 시 닫기용)
+let tierFilter = new Set();
+let categoryFilter = new Set();
+
+function updateVisibility() {
+  let visible = 0;
+  allMarkers.forEach(m => {
+    const tierMatch = tierFilter.size === 0 || tierFilter.has(m._tier);
+    const catMatch = categoryFilter.size === 0 || categoryFilter.has(m._category);
+    if (tierMatch && catMatch) {
+      m.map = map;
+      visible++;
+    } else {
+      m.map = null;
+    }
+  });
+  document.getElementById('visible-count').textContent = visible;
+}
+
+// [SNAPSHOT BUILD] — pins 데이터는 build_snapshot_html.py가 임베드
+// 개발 중 map_template.html은 fetch fallback 없음. 스냅샷 빌드 후에만 동작.
+const __EMBEDDED_PINS__ = [{"name":"디즈니랜드","lat":31.1433969,"lng":121.6578713,"formatted_address":"중국 상하이 시 푸둥 신구 4MV5+945 邮政编码: 201205","aliases":[],"source_count_raw":7,"popularity":7,"review_needed":false,"sources":[{"blogger_id":"naver:minjeong1128","source_link":"https://blog.naver.com/minjeong1128/224481481093","grade":"부가","context":"제목에 직접 포함되어 있으며, 본문 도입부 및 Day 3 여행 코스 일정표에서 방문한 장소로 언급됨.","visit_date":"2026-11-18"},{"blogger_id":"naver:fabrunch","source_link":"https://blog.naver.com/fabrunch/224422697353","grade":"부가","context":"글의 제목 및 본문 전반에 걸쳐 핵심 장소로 등장하며, 기본 정보(위치·교통·티켓·준비물), 일정 구성 팁, DPA 활용법, 기념품숍 이용 안내, 주토피아 및 위니 더 푸 등 어트랙션과 퍼레이드 경험이 구체적으로 상세히 서술됨","visit_date":"2026-09-25"},{"blogger_id":"naver:twinkle_dosi","source_link":"https://blog.naver.com/twinkle_dosi/224415070173","grade":"부가","context":"글의 제목에 직접 포함되며, 본문 전체에 걸쳐 DPA(유료 우선 이용 서비스) 구매 여부, 예매처별 가격 비교, 오픈런 팁(방문 시기, 7시 30분 도착 등), 어트랙션 이용 후기(주토피아, 트론, 캐리비안의 해적 등), 싱글라이더 활용법, 포토스팟까지 한 단락 이상 분량으로 구체적이고 지속적으로 다뤄짐.","visit_date":"2026-09-17"},{"blogger_id":"naver:staygold__","source_link":"https://blog.naver.com/staygold__/224447013353","grade":"부가","context":"글 제목에 직접 포함되어 있으며, 티켓 가격 할인 꿀팁, 클룩 특가 이벤트, 1+1 이벤트, 8% 할인 쿠폰 등 본문 전반에 걸쳐 가장 비중 있게 다뤄짐.","visit_date":"2026-10-20"},{"blogger_id":"naver:rokavirus","source_link":"https://blog.naver.com/rokavirus/224485419783","grade":"부가","context":"글의 제목에 직접 포함되며, 본문 전체에 걸쳐 얼리엔트리 구입 방법, 입장 시 여권 확인 과정, 오픈 1시간 반 전 도착 후기, 그리고 트론·피터팬·크리스탈 그로토로의 여행·주토피아 핫 퍼슈트·로어링 래피드 등 다양한 어트랙션 탑승 경험이 수십 문장 이상에 걸쳐 상세히 묘사됨","visit_date":""},{"blogger_id":"naver:yunitem","source_link":"https://blog.naver.com/yunitem/224453585876","grade":"부가","context":"글의 제목에 직접 포함되어 있으며, 티켓 종류(1일권, 얼리버드, DPA)와 예약 방법, 할인 팁, 추천 어트랙션 등에 걸쳐 글 전체의 메인 주제로 다뤄짐.","visit_date":"2026-10-31"},{"blogger_id":"naver:iynk330","source_link":"https://blog.naver.com/iynk330/224360367920","grade":"부가","context":"글의 제목에 직접 포함되어 있으며, 요일별/등급별 가격 차이와 책정 기준(예상 방문객 수, 성수기, 연휴 등), 공식 홈페이지를 통한 운영 시간 확인 방법, 클룩(KLOOK)을 통한 티켓 예매 방법 및 QR코드 입장 방식 등이 본문 전반에 걸쳐 구체적으로 다뤄짐.","visit_date":"2026-07-28"}],"category":"명소","description":"푸둥신구 11호선 디즈니리조트역 인근의 명소, 동화 같은 공간에서 주토피아와 퍼레이드를 즐기는 곳","id":"shanghai_p_aa22e1f3"},{"name":"예원","lat":31.2272355,"lng":121.492094,"formatted_address":"중국 상하이 시 황푸 구 四牌楼 邮政编码: 200000","aliases":[],"source_count_raw":7,"popularity":7,"review_needed":false,"sources":[{"blogger_id":"naver:minjeong1128","source_link":"https://blog.naver.com/minjeong1128/224481481093","grade":"부가","context":"제목에 직접 포함되어 있으며, 본문 도입부 및 Day 3 여행 코스 일정표에서 상하이 대표 관광지로 언급됨.","visit_date":"2026-11-18"},{"blogger_id":"naver:chilkok0","source_link":"https://blog.naver.com/chilkok0/224485663653","grade":"부가","context":"글 제목 및 본문 전반에 걸쳐 등장하며, 전통 건축물과 연못, 정원 풍경, 용 장식 등 산책 과정에서의 볼거리가 구체적으로 묘사됨.","visit_date":"2026-11-21"},{"blogger_id":"naver:twinkle_dosi","source_link":"https://blog.naver.com/twinkle_dosi/224433186984","grade":"부가","context":"글의 제목에 포함되어 있으며, 본문 전체에 걸쳐 3회 이상(수십 회) 등장하고, 명나라 시대 조성 배경, 내부 정원 구조(연못, 정자 등), 야경 분위기, 휴무일 및 관람 소요 시간 등이 한 단락 이상에 걸쳐 구체적으로 묘사됨.","visit_date":"2026-10-06"},{"blogger_id":"naver:staygold__","source_link":"https://blog.naver.com/staygold__/224447013353","grade":"부가","context":"400년이 넘은 명나라 시대 정원이자 대표 전통 관광지로 소개되었으며, 방문 추천 시간대(오후 4~6시), 조명이 켜지는 야경 분위기, 성인 입장료(40위안), 주변 상점가 무료 입장 및 길거리 음식 정보가 구체적으로 다뤄짐.","visit_date":"2026-10-20"},{"blogger_id":"naver:today4415","source_link":"https://blog.naver.com/today4415/224353555047","grade":"부가","context":"글의 제목에 직접 포함되며, 명나라 시대 조성된 역사·운영시간·입장료(40위안)·내부 구조(대가산, 옥령롱, 점춘당) 및 관람 소요 시간이 한 단락 이상에 걸쳐 상세히 묘사됨 (본문에서 3회 이상 등장)","visit_date":"2026-07-21"},{"blogger_id":"naver:iynk330","source_link":"https://blog.naver.com/iynk330/224373073791","grade":"부가","context":"글의 제목에 직접 포함되어 있으며, 낮과 밤의 특징, 유료 전통 정원과 무료 예원상성의 구분, 운영 시간, 고덕지도 위치, 점등 시간, 포토스팟(구곡교, 호심정) 등이 글 전체에 걸쳐 상세히 묘사됨","visit_date":"2026-08-09"},{"blogger_id":"naver:fabrunch","source_link":"https://blog.naver.com/fabrunch/224410190272","grade":"부가","context":"제목 및 본문에서 여러 차례 언급되며, 명나라 시대 전통 정원이라는 설명과 함께 야경 명소인 예원상장, 라오제, 구곡교, 호심정 일대의 화려한 조명과 전통 건축물 분위기가 구체적으로 묘사됨","visit_date":"2026-09-13"}],"category":"명소","description":"화려한 기와지붕과 금색 장식의 중국식 전통 건축물, 연못과 붉은 건물이 어우러진 대표 관광지 명소","id":"shanghai_p_b66003f7"},{"name":"와이탄","lat":31.2402611,"lng":121.490577,"formatted_address":"Zhong Shan Dong Yi Lu, Waitan, Huang Pu Qu, Shang Hai Shi, 중국 200002","aliases":[],"source_count_raw":5,"popularity":5,"review_needed":false,"sources":[{"blogger_id":"naver:minjeong1128","source_link":"https://blog.naver.com/minjeong1128/224481481093","grade":"부가","context":"제목에 포함되어 있으며, 본문 일정표 및 Day 1 본문 내용에서 대표적인 야경 명소이자 황푸강 건너편 고층 빌딩과 유럽풍 역사 건축물을 구경할 수 있는 장소로 구체적으로 언급됨.","visit_date":"2026-11-18"},{"blogger_id":"naver:twinkle_dosi","source_link":"https://blog.naver.com/twinkle_dosi/224445296370","grade":"부가","context":"제목에 직접 포함되며, 본문에서 3회 이상(총 9회 이상) 반복 등장함. 화려한 상하이 야경을 배경으로 한 스냅사진 촬영 장소로서 사진사 흥정 과정, 현장 분위기, 촬영 진행 방식(포즈 유도, 사진 셀렉 등)이 글 전체에 걸쳐 상세하고 구체적으로 묘사됨.","visit_date":"2026-10-18"},{"blogger_id":"naver:you_is94","source_link":"https://blog.naver.com/you_is94/224497309307","grade":"부가","context":"글 제목에 포함되어 있으며, 본문 내에서 3회 이상(총 10회 이상) 언급됨. 유럽풍 건축물과 황금빛 야경, 스냅사진 촬영 경험, 거리의 분위기, 방문 팁 등이 전체 본문에 걸쳐 상세히 묘사됨.","visit_date":"2026-11-29"},{"blogger_id":"naver:kwonakong","source_link":"https://blog.naver.com/kwonakong/224457216952","grade":"부가","context":"글의 제목과 본문에서 동방명주와 대조되는 유럽풍 건축물과 따뜻한 금빛 조명이 이어지는 장소로 여러 차례 언급되며, 유람선 탑승을 위한 미팅 장소(호텔 인디고 정문 등)의 위치 설명과 함께 핵심 야경 코스로 다뤄짐.","visit_date":"2026-10-29"},{"blogger_id":"naver:iynk330","source_link":"https://blog.naver.com/iynk330/224353053147","grade":"부가","context":"제목에 직접 포함되어 있으며, 본문 전체에 걸쳐 3회 이상(수십 회) 등장하고, 구시가지 쪽 강변의 역사적 배경, 난징동루와의 도보 소요 시간, 야경 감상 스팟(중산둥이루 일대, 북와이탄 등)과 점등 시간까지 가장 비중 있게 다뤄진 핵심 장소","visit_date":"2026-07-21"}],"category":"명소","description":"화려한 야경을 배경으로 스냅사진을 남기기 좋은 상하이 대표 관광 명소","id":"shanghai_p_6cf4747f"},{"name":"동방명주","lat":31.2396889,"lng":121.4997553,"formatted_address":"1 Shi Ji Da Dao, Lujiazui, Pu Dong Xin Qu, Shang Hai Shi, 중국 200120","aliases":[],"source_count_raw":3,"popularity":3,"review_needed":false,"sources":[{"blogger_id":"naver:you_is94","source_link":"https://blog.naver.com/you_is94/224497309307","grade":"부가","context":"황푸강 건너 루짜쭈이의 현대적인 건축물로서, 랜드마크로서의 특징, 가장 잘 보이는 포토존 위치, 사진 촬영 팁 등이 한 단락 이상에 걸쳐 구체적으로 묘사됨.","visit_date":"2026-11-29"},{"blogger_id":"naver:kwonakong","source_link":"https://blog.naver.com/kwonakong/224457216952","grade":"부가","context":"글의 제목과 본문 도입부, 1번 항목 등에서 와이탄 야경과 함께 상하이 여행의 핵심 풍경으로 여러 차례 언급되며, 유람선 위에서 바라보는 주변 빌딩과의 조화 및 사진 촬영 팁 등과 관련하여 구체적으로 묘사됨.","visit_date":"2026-10-29"},{"blogger_id":"naver:iynk330","source_link":"https://blog.naver.com/iynk330/224353053147","grade":"부가","context":"제목에 직접 포함되어 있으며, 본문 전체에 걸쳐 3회 이상(수십 회) 등장하고, 푸둥 지역 방송탑으로서의 특징, 전망대 패스 후 강 건너에서 바라본 경험, 점등 시간 등이 구체적으로 서술된 핵심 장소","visit_date":"2026-07-21"}],"category":"명소","description":"황푸강 건너 루짜쭈이에 위치한 상하이 대표 랜드마크 야경 명소","id":"shanghai_p_34a3f95d"},{"name":"난징동루","lat":31.23663,"lng":121.48251,"formatted_address":"Nan Jing Dong Lu, Huang Pu Qu, Shang Hai Shi, 중국","aliases":[],"source_count_raw":3,"popularity":3,"review_needed":false,"sources":[{"blogger_id":"naver:taekstory","source_link":"https://blog.naver.com/taekstory/224478902638","grade":"부가","context":"글의 제목에 직접 포함되며, 본문에서 상해 최대의 보행자 거리이자 화려한 야경, 번화가 골목, 동북요리 전문점이 위치한 곳으로 여러 차례 반복 언급 및 구체적으로 묘사됨","visit_date":"2026-11-21"},{"blogger_id":"naver:yunitem","source_link":"https://blog.naver.com/yunitem/224462730717","grade":"부가","context":"상하이 시내 중심지로 소개되며, 우리나라의 명동이나 홍대 같은 중심지로서 맛집과 쇼핑몰이 몰려있어 여행하기 최적의 장소로 설명됨. 또한 인근 호텔 예약 추천 위치로 언급됨.","visit_date":"2026-11-04"},{"blogger_id":"naver:today4415","source_link":"https://blog.naver.com/today4415/224359019276","grade":"부가","context":"글의 제목에 직접 포함되어 있으며, 보행자 거리의 특징, 쇼핑 및 먹거리 정보, 인민광장부터 와이탄까지의 코스 설명 등 글 전체에 걸쳐 3회 이상 빈번하게 등장하며 핵심 장소로 다뤄짐.","visit_date":"2026-07-27"}],"category":"쇼핑","description":"상하이의 명동이라 불리는 최대 번화가, 화려한 네온사인 야경과 쇼핑몰이 밀집한 보행자 거리","id":"shanghai_p_7f03b96c"},{"name":"구곡교","lat":31.226601,"lng":121.491852,"formatted_address":"중국 상하이 시 황푸 구 四牌楼 邮政编码: 200010","aliases":[],"source_count_raw":2,"popularity":2,"review_needed":false,"sources":[{"blogger_id":"naver:twinkle_dosi","source_link":"https://blog.naver.com/twinkle_dosi/224433186984","grade":"부가","context":"본문에서 아홉 번 꺾여 있는 다리 형태, 중앙연못 및 호심정과 함께 야경 감상 포인트로 상세히 설명됨.","visit_date":"2026-10-06"},{"blogger_id":"naver:today4415","source_link":"https://blog.naver.com/today4415/224353555047","grade":"부가","context":"글의 제목에 포함되며, 연못 위를 아홉 번 꺾어 지나가는 다리 구조와 예원 대표 사진 명소로서의 특징이 구체적으로 묘사됨 (본문에서 3회 이상 등장)","visit_date":"2026-07-21"}],"category":"명소","description":"아홉 번 꺾인 형태의 예원 명소, 중앙연못과 호심정이 어우러진 화려한 야경을 감상할 수 있는 곳","id":"shanghai_p_f2a86614"},{"name":"센트럴 호텔","lat":31.234939,"lng":121.480611,"formatted_address":"555 Jiu Jiang Lu, Huang Pu Qu, Shang Hai Shi, 중국 200002","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:mjk2797","source_link":"https://blog.naver.com/mjk2797/224391902761","grade":"부가","context":"1번 추천 숙소로 소개됨. 가격대(17~18만 원대), 체크인/아웃 시간, 보증금, 와이탄 도보 거리, 4성급 고풍스러운 분위기 및 주변 위치 정보가 표와 본문을 통해 구체적으로 묘사됨.","visit_date":"2026-08-27"}],"category":"숙소","description":"난징동루 중심의 웅장하고 고급스러운 분위기, 한국 여행객에게 유명한 숙소","id":"shanghai_p_d4544912"},{"name":"리젠트 상하이 푸동","lat":31.2109889,"lng":121.4304407,"formatted_address":"1116 Yan An Xi Lu, Chang Ning Qu, 중국 200052","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:mjk2797","source_link":"https://blog.naver.com/mjk2797/224479345547","grade":"부가","context":"제목 및 본문 전체에 걸쳐 3회 이상 등장하며, 침대에서 바라보는 동방명주 뷰, 클럽룸 혜택(애프터눈티, 해피아워, 조식), 객실 가격, 층별 시설(수영장, 라운지) 등이 한 단락 이상에 걸쳐 매우 구체적으로 묘사됨","visit_date":"2026-11-16"}],"category":"숙소","description":"루자주이 세기대도에 위치한 5성급 숙소, 객실 창가에서 동방명주가 바로 보이는 전망 훌륭한 호텔","id":"shanghai_p_a21704d1"},{"name":"북와이탄 공원","lat":31.248335,"lng":121.502364,"formatted_address":"6GX2+8WQ North Bund Green Land, Gao Yang Lu, Hong Kou Qu, Shang Hai Shi, 중국 200086","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:mjk2797","source_link":"https://blog.naver.com/mjk2797/224459653036","grade":"부가","context":"글 제목에 포함되며, 은색 계란 모양 조형물 설명, 숙소 위치 연계, 오전 인파 및 조경 상태, 대표 사진 스팟 설명, 매너 커피 언급 등 한 단락 이상에 걸쳐 구체적으로 묘사됨","visit_date":"2026-10-31"}],"category":"명소","description":"황푸강 북쪽의 명소, 와이탄보다 사람이 적고 동방명주를 정면으로 보며 산책하기 좋은 강변 공원","id":"shanghai_p_dbc8d2a2"},{"name":"남상만두점(南翔馒头店)","lat":31.2267213,"lng":121.4915495,"formatted_address":"중국 상하이 시 황푸 구 四牌楼 邮政编码: 200010","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:chilkok0","source_link":"https://blog.naver.com/chilkok0/224485663653","grade":"부가","context":"글 제목에 포함되어 있으며, 본문에서 100년 전통, 미쉐린 빕 구르망 선정 내역, 내부 인테리어와 창업 연도, 룽징차 및 샤오롱바오 2종과 게알 국물만두의 맛과 비주얼, 총 가격(212위안)까지 한 단락 이상에 걸쳐 매우 상세하게 묘사됨.","visit_date":"2026-11-21"}],"category":"맛집","description":"예원 인근의 100년 전통 샤오롱바오 맛집, 미쉐린 빕 구르망에 소개된 곳","id":"shanghai_p_b92fee72"},{"name":"대한민국임시정부","lat":31.2172479,"lng":121.4746982,"formatted_address":"중국 상하이 시 황푸 구 邮政编码: 200020","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:twinkle_dosi","source_link":"https://blog.naver.com/twinkle_dosi/224424832043","grade":"부가","context":"제목에 직접 포함되며, 역사적 의미, 휴관 정보, 관람료(성인 20위안), 운영시간, 매표 마감 시간 등이 상세히 다뤄짐","visit_date":"2026-09-28"}],"category":"명소","description":"신천지 일대에 위치한 대한민국임시정부 명소, 1919년 3·1운동 이후 독립운동의 중심 역할을 했던 역사적인 공간.","id":"shanghai_p_c086b15c"},{"name":"라오지스 (제시레스토랑)","lat":31.203035,"lng":121.437998,"formatted_address":"41 Tian Ping Lu, Xu Hui Qu, Shang Hai Shi, 중국 200001","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:you_is94","source_link":"https://blog.naver.com/you_is94/224431080673","grade":"부가","context":"제목에 직접 포함되며, 3회 이상 언급될 뿐만 아니라 주소, 영업시간, 오픈런 경험, 내부 구조(2층 다락방 느낌), 뜨거운 차와 유료 물티슈 정보, 메뉴판, 파기름면·홍소육 등 구체적인 메뉴 리뷰가 다단락에 걸쳐 상세히 묘사됨","visit_date":"2026-10-04"}],"category":"맛집","description":"우캉멘션 도보 거리의 우캉루 홍소육 맛집, 달콤 짭조름한 돼지고기와 파기름면이 유명한 식당","id":"shanghai_p_bfe9e49e"},{"name":"황푸강 유람선","lat":31.2314,"lng":121.4943,"formatted_address":"153 or 291Zhongshan Dong Er Lu (Zhongshan East2nd Rd), 外滩黄浦区 중국 200120","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:kwonakong","source_link":"https://blog.naver.com/kwonakong/224457216952","grade":"부가","context":"글의 제목에 직접 포함되며, 예약 방법, 시간대별 추천 일정(주간 14시, 야간 19/20/21시), 사전 예약 팁, 미팅 장소 및 교환 방법, 탑승 소요 시간(45분~1시간), 명당자리 팁 및 야외 관람 주의사항 등 본문 전체에 걸쳐 가장 핵심적으로 다뤄짐.","visit_date":"2026-10-29"}],"category":"명소","description":"동방명주와 와이탄 야경 명소, 화려한 고층 빌딩과 유럽풍 건축물을 한 코스로 감상 가능","id":"shanghai_p_7c8a36c4"},{"name":"페어몬트 피스 호텔 (허핑판뎬 和平饭店)","lat":31.2390388,"lng":121.4895427,"formatted_address":"20 Nan Jing Dong Lu, Waitan, Huang Pu Qu, Shang Hai Shi, 중국 200002","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:today4415","source_link":"https://blog.naver.com/today4415/224353554608","grade":"부가","context":"역사적 호텔로서 외관 특징, 주소, 밤의 클래식한 분위기, 1층의 더 재즈 바(The Jazz Bar) 인테리어와 라이브 재즈 공연 경험이 한 단락 이상에 걸쳐 구체적으로 묘사됨.","visit_date":"2026-07-22"}],"category":"숙소","description":"와이탄 방향 난징동루에 위치한 역사적 숙소, 초록색 피라미드형 지붕과 클래식한 야경이 특징인 호텔","id":"shanghai_p_d5e06404"},{"name":"예원 상점가","lat":31.2267008,"lng":121.4894586,"formatted_address":"73 Hou Jia Lu, 四牌楼 Huang Pu Qu, Shang Hai Shi, 중국 200010","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:today4415","source_link":"https://blog.naver.com/today4415/224353555047","grade":"부가","context":"예원 정원과의 차이점 설명, 위치(황푸구 팡방중루 265호), 구성 요소(음식점, 기념품점, 찻집 등)가 구체적으로 묘사됨 (본문에서 3회 이상 등장)","visit_date":"2026-07-21"}],"category":"쇼핑","description":"붉은 등롱과 전통 누각이 있는 상하이 예원 상점가, 샤오롱바오 맛집과 찻집이 모여 있는 쇼핑 명소","id":"shanghai_p_da10ca56"},{"name":"상하이 제일식품상점","lat":31.235325,"lng":121.476781,"formatted_address":"720 Nan Jing Lu Bu Xing Jie, Huang Pu Qu, 중국 200001","aliases":[],"source_count_raw":1,"popularity":1,"review_needed":false,"sources":[{"blogger_id":"naver:today4415","source_link":"https://blog.naver.com/today4415/224359019276","grade":"부가","context":"독립된 소제목이 있으며, 기념품과 먹거리를 파는 대형 식품 전문점으로 소개되어 과자, 차, 밀크캔디, 버터플라이 쿠키 등 판매 품목과 선물 추천 팁까지 한 단락 이상에 걸쳐 상세히 묘사됨.","visit_date":"2026-07-27"}],"category":"쇼핑","description":"난징동루에 위치한 대형 식품 전문점, 과자와 차, 월병 등 상하이 전통 간식과 기념품을 구경할 수 있는 쇼핑 장소","id":"shanghai_p_0fe05180"}];
+const __SNAPSHOT_META__ = {"snapshot_date": "2026-12-09", "pins_hash": "4a1c911388b11dc1", "total": 16, "generated_at": "2026-12-09T06:18:19Z"};
+Promise.all([mapReadyPromise, Promise.resolve(__EMBEDDED_PINS__)])
+  .then(([map, pins]) => {
+    // 3단계: RouteManager가 id로 핀 원본 데이터(좌표 등)를 찾을 수 있게 전역 노출
+    window.__ALL_PINS__ = pins;
+
+    let landmarkCount = 0, popularCount = 0, individualCount = 0;
+
+    pins.forEach(pin => {
+      const sourceCount = (pin.sources || []).length;
+      const tier = getTier(sourceCount);
+      const category = pin.category || '기타';
+
+      if (tier === 'landmark') landmarkCount++;
+      else if (tier === 'popular') popularCount++;
+      else individualCount++;
+
+      const marker = new google.maps.marker.AdvancedMarkerElement({
+        position: { lat: pin.lat, lng: pin.lng },
+        content: makeMarkerContent(tier),
+        map,
+      });
+      marker._tier = tier;
+      marker._category = category;
+      // 3단계: 동선 담기에 필요한 핀 정보 marker에 보관
+      marker._pinId = pin.id || '';
+      marker._pinName = pin.name || '';
+      marker._pinRegion = pin.region || '';
+
+      const sourceLinks = (pin.sources || []).map(s => {
+        const bloggerName = s.blogger_id.replace('naver:', '');
+        return `<a class="popup-source-link" href="${s.source_link}" target="_blank">${bloggerName}</a>`;
+      }).join('');
+
+      const firstContext = pin.sources?.[0]?.context || '';
+      const description = pin.description || '';
+      const tierLabel = getTierLabel(tier);
+
+      const infoWindow = new google.maps.InfoWindow({
+        content: `
+        <div class="popup-header">
+          <div class="popup-header-badges">
+            <span class="popup-tier ${tier}">${tierLabel}</span>
+            <span class="popup-category">${category}</span>
+          </div>
+          ${pin.photoUrl ? `<img class="popup-thumb" src="${pin.photoUrl}" alt="" onerror="this.style.display='none'">` : ''}
+        </div>
+        <div class="popup-name">${pin.name}</div>
+        ${description ? `<div class="popup-description">${description}</div>` : ''}
+        <div class="popup-recommend">블로거 <b>${sourceCount}명</b> 추천</div>
+        <div class="popup-sources">${sourceLinks}</div>
+        <button class="popup-add-btn" data-pin-id="${pin.id || ''}">+ 내 동선에 추가</button>
+        <a class="popup-gmaps-link" href="https://www.google.com/maps/search/?api=1&query=${pin.lat},${pin.lng}" target="_blank" rel="noopener">📍 Google Maps에서 열기</a>
+      `,
+        maxWidth: 320,
+      });
+      marker._infoWindow = infoWindow;
+      marker.addListener('click', () => {
+        if (activeInfoWindow) activeInfoWindow.close();
+        infoWindow.open({ map, anchor: marker });
+        activeInfoWindow = infoWindow;
+      });
+
+      allMarkers.push(marker);
+    });
+
+    // 초기 프레이밍: 전체 핀에 맞춰 지도 범위 자동 조정 (도시별 하드코딩 center 대체 — 교토가 오사카 중심으로 열리던 버그 수정)
+    if (pins.length > 0) {
+      const bounds = new google.maps.LatLngBounds();
+      pins.forEach(pin => {
+        if (typeof pin.lat === 'number' && typeof pin.lng === 'number') {
+          bounds.extend({ lat: pin.lat, lng: pin.lng });
+        }
+      });
+      if (!bounds.isEmpty()) map.fitBounds(bounds, { top: 60, right: 60, bottom: 60, left: 60 });
+    }
+
+    document.getElementById('total-count').textContent = pins.length;
+    document.getElementById('landmark-count').textContent = landmarkCount;
+    document.getElementById('popular-count').textContent = popularCount;
+    document.getElementById('individual-count').textContent = individualCount;
+    document.getElementById('visible-count').textContent = pins.length;
+    // 스냅샷 메타 표시
+    if (__SNAPSHOT_META__ && __SNAPSHOT_META__.snapshot_date) {
+      document.getElementById('snapshot-date').textContent = __SNAPSHOT_META__.snapshot_date;
+    }
+
+    // 다중 선택 필터: 그룹 내 OR, 그룹 간 AND. "전체"=Set 비움.
+    function selectGroupButton(btn, attr, filterSet) {
+      const groupBtns = document.querySelectorAll(`.filter-btn[data-${attr}]`);
+      const allBtn = document.querySelector(`.filter-btn[data-${attr}="all"]`);
+      const val = btn.dataset[attr];
+      if (val === 'all') {
+        // "전체" 클릭 → Set 비우고 "전체"만 active
+        filterSet.clear();
+        groupBtns.forEach(b => b.classList.remove('active'));
+        allBtn.classList.add('active');
+      } else {
+        // 개별 버튼 토글 → Set add/delete
+        const nowActive = btn.classList.toggle('active');
+        if (nowActive) filterSet.add(val); else filterSet.delete(val);
+        // 개별 선택 중에는 "전체" 해제, 모두 끄면 "전체"로 자동 복귀
+        allBtn.classList.remove('active');
+        if (filterSet.size === 0) allBtn.classList.add('active');
+      }
+    }
+
+    document.querySelectorAll('.filter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.tier) {
+          selectGroupButton(btn, 'tier', tierFilter);
+        } else if (btn.dataset.category) {
+          selectGroupButton(btn, 'category', categoryFilter);
+        }
+        updateVisibility();
+      });
+    });
+
+    // ===== 검색 기능 =====
+    // 검색 인덱스: 각 핀에 대해 매칭할 텍스트 모음
+    const searchIndex = pins.map((pin, idx) => {
+      const aliases = pin.aliases || [];
+      const sourceCount = (pin.sources || []).length;
+      const tier = getTier(sourceCount);
+      return {
+        pin: pin,
+        marker: allMarkers[idx],
+        name: pin.name,
+        nameLower: pin.name.toLowerCase(),
+        aliases: aliases,
+        aliasesLower: aliases.map(a => a.toLowerCase()),
+        category: pin.category || '기타',
+        tier: tier,
+        popularity: sourceCount,
+      };
+    });
+
+    function searchPins(query) {
+      const q = query.trim().toLowerCase();
+      if (!q) return [];
+
+      const results = [];
+      for (const item of searchIndex) {
+        // 매칭 점수 계산 (높을수록 위에 표시)
+        // 1000: name 정확 일치
+        //  900: alias 정확 일치
+        //  800: name 앞부분 매칭
+        //  700: alias 앞부분 매칭
+        //  500: name 포함
+        //  400: alias 포함
+        //    0: 매칭 없음
+        let matchScore = 0;
+        let matchedText = null;
+
+        if (item.nameLower === q) {
+          matchScore = 1000;
+          matchedText = item.name;
+        } else if (item.aliasesLower.some(a => a === q)) {
+          matchScore = 900;
+          matchedText = item.aliases[item.aliasesLower.indexOf(q)];
+        } else if (item.nameLower.startsWith(q)) {
+          matchScore = 800;
+          matchedText = item.name;
+        } else if (item.aliasesLower.some(a => a.startsWith(q))) {
+          matchScore = 700;
+          const idx = item.aliasesLower.findIndex(a => a.startsWith(q));
+          matchedText = item.aliases[idx];
+        } else if (item.nameLower.includes(q)) {
+          matchScore = 500;
+          matchedText = item.name;
+        } else {
+          const idx = item.aliasesLower.findIndex(a => a.includes(q));
+          if (idx !== -1) {
+            matchScore = 400;
+            matchedText = item.aliases[idx];
+          }
+        }
+
+        if (matchScore > 0) {
+          results.push({
+            ...item,
+            matchScore,
+            matchedText,
+          });
+        }
+      }
+
+      // 매칭 점수 → 인기순으로 정렬
+      results.sort((a, b) => {
+        if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
+        return b.popularity - a.popularity;
+      });
+
+      return results.slice(0, 10); // 상위 10개
+    }
+
+    function highlightMatch(text, query) {
+      if (!query) return text;
+      const q = query.toLowerCase();
+      const lower = text.toLowerCase();
+      const idx = lower.indexOf(q);
+      if (idx === -1) return text;
+      return text.substring(0, idx)
+        + '<span class="search-match">' + text.substring(idx, idx + q.length) + '</span>'
+        + text.substring(idx + q.length);
+    }
+
+    const searchInput = document.getElementById('search-input');
+    const searchDropdown = document.getElementById('search-dropdown');
+    const searchClear = document.getElementById('search-clear');
+    let activeResultIdx = -1;
+    let currentResults = [];
+
+    function renderResults(results, query) {
+      if (!query) {
+        searchDropdown.classList.remove('visible');
+        return;
+      }
+      currentResults = results;
+      activeResultIdx = -1;
+
+      if (results.length === 0) {
+        searchDropdown.innerHTML = '<div class="search-no-result">검색 결과 없음</div>';
+        searchDropdown.classList.add('visible');
+        return;
+      }
+
+      searchDropdown.innerHTML = results.map((r, i) => {
+        const tierLabel = { landmark: '랜드마크', popular: '인기', individual: '개별' }[r.tier];
+        const displayText = r.matchedText !== r.name
+          ? `${highlightMatch(r.name, query)} <span style="color:#666">(${highlightMatch(r.matchedText, query)})</span>`
+          : highlightMatch(r.name, query);
+        return `
+          <div class="search-result" data-idx="${i}">
+            <div class="search-result-tier ${r.tier}"></div>
+            <div class="search-result-content">
+              <div class="search-result-name">${displayText}</div>
+              <div class="search-result-meta">${tierLabel} · ${r.category} · <b>${r.popularity}명</b> 추천</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+      searchDropdown.classList.add('visible');
+
+      // 클릭 이벤트 연결
+      searchDropdown.querySelectorAll('.search-result').forEach(el => {
+        el.addEventListener('click', () => {
+          const idx = parseInt(el.dataset.idx, 10);
+          selectResult(currentResults[idx]);
+        });
+      });
+    }
+
+    function selectResult(result) {
+      // 지도 이동만 (팝업은 자동으로 안 열림 — 사용자가 클릭해야)
+      // Google Maps엔 flyTo(부드러운 줌+이동 동시 애니메이션)가 없어 panTo(이동)+setZoom(줌)으로 근사
+      map.panTo({ lat: result.pin.lat, lng: result.pin.lng });
+      map.setZoom(16);
+      // 검색창은 닫지 않고 결과는 유지 (다시 검색하려면 클리어 버튼)
+      searchDropdown.classList.remove('visible');
+      searchInput.blur();
+    }
+
+    searchInput.addEventListener('input', () => {
+      const q = searchInput.value;
+      searchClear.classList.toggle('visible', q.length > 0);
+      const results = searchPins(q);
+      renderResults(results, q);
+    });
+
+    searchInput.addEventListener('focus', () => {
+      if (searchInput.value.trim()) {
+        searchDropdown.classList.add('visible');
+      }
+    });
+
+    // 키보드 지원
+    searchInput.addEventListener('keydown', (e) => {
+      if (!currentResults.length) return;
+      const items = searchDropdown.querySelectorAll('.search-result');
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        activeResultIdx = Math.min(activeResultIdx + 1, currentResults.length - 1);
+        items.forEach((el, i) => el.classList.toggle('active', i === activeResultIdx));
+        items[activeResultIdx]?.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        activeResultIdx = Math.max(activeResultIdx - 1, 0);
+        items.forEach((el, i) => el.classList.toggle('active', i === activeResultIdx));
+        items[activeResultIdx]?.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const target = activeResultIdx >= 0 ? activeResultIdx : 0;
+        if (currentResults[target]) selectResult(currentResults[target]);
+      } else if (e.key === 'Escape') {
+        searchDropdown.classList.remove('visible');
+        searchInput.blur();
+      }
+    });
+
+    // 클리어 버튼
+    searchClear.addEventListener('click', () => {
+      searchInput.value = '';
+      searchClear.classList.remove('visible');
+      searchDropdown.classList.remove('visible');
+      searchInput.focus();
+    });
+
+    // 외부 클릭 시 드롭다운 닫기
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.search-wrapper')) {
+        searchDropdown.classList.remove('visible');
+      }
+    });
+  })
+  .catch(err => {
+    document.getElementById('map').innerHTML =
+      `<div style="padding:40px;color:#666;text-align:center">
+        스냅샷 데이터 오류: ${err.message}<br>
+        <small>build_snapshot_html.py로 재생성 필요.</small>
+      </div>`;
+  });
+
+// ===== 레이아웃 뼈대: 드래그 리사이저 + 지도 resize 트리거 + 바텀시트 =====
+(function setupLayout() {
+  const sidePanel = document.getElementById('side-panel');
+  const resizer = document.getElementById('resizer');
+  const sheetHandle = document.getElementById('sheet-handle');
+  const workspace = document.querySelector('.workspace');
+
+  // 컨테이너 크기 바뀌면 반드시 호출 (안 하면 지도가 재렌더링 안 됨)
+  function refreshMap() {
+    if (map) {
+      google.maps.event.trigger(map, 'resize');
+    }
+  }
+
+  // --- 드래그 리사이저 (데스크톱 좌우 분할) ---
+  let dragging = false;
+
+  resizer.addEventListener('mousedown', (e) => {
+    dragging = true;
+    resizer.classList.add('dragging');
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+    e.preventDefault();
+  });
+
+  document.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    const wsRect = workspace.getBoundingClientRect();
+    let newWidth = e.clientX - wsRect.left;
+    // 경계: 최소 280px, 최대 workspace의 50%
+    const minW = 280;
+    const maxW = wsRect.width * 0.5;
+    newWidth = Math.max(minW, Math.min(newWidth, maxW));
+    sidePanel.style.width = newWidth + 'px';
+    refreshMap();
+  });
+
+  document.addEventListener('mouseup', () => {
+    if (dragging) {
+      dragging = false;
+      resizer.classList.remove('dragging');
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+      refreshMap();
+    }
+  });
+
+  // --- 바텀시트 토글 (모바일) ---
+  sheetHandle.addEventListener('click', () => {
+    sidePanel.classList.toggle('expanded');
+    // 애니메이션 후 지도 리프레시
+    setTimeout(refreshMap, 300);
+  });
+
+  // --- 반응형 분기 전환 감지 ---
+  // 좌우↔상하 전환 시에도 resize 트리거 필요
+  let lastIsMobile = window.matchMedia('(max-width: 767px)').matches;
+  window.addEventListener('resize', () => {
+    const isMobile = window.matchMedia('(max-width: 767px)').matches;
+    if (isMobile !== lastIsMobile) {
+      lastIsMobile = isMobile;
+      // 데스크톱으로 돌아오면 인라인 width 초기화 (CSS 20% 복귀)
+      if (!isMobile) {
+        sidePanel.style.width = '';
+        sidePanel.classList.remove('expanded');
+      }
+    }
+    refreshMap();
+  });
+})();
+
+// ===== 2단계: 좌측 패널 3섹션 UI 인터랙션 (뼈대만, 실제 동선 로직은 3-4단계) =====
+(function setupPanelUI() {
+  // --- 모드 탭 전환 ---
+  const tabFree = document.getElementById('tab-free');
+  const tabAI = document.getElementById('tab-ai');
+  const bodyFree = document.getElementById('mode-body-free');
+  const bodyAI = document.getElementById('mode-body-ai');
+
+  function switchMode(mode) {
+    if (mode === 'free') {
+      tabFree.classList.add('active');
+      tabAI.classList.remove('active');
+      bodyFree.classList.remove('hidden');
+      bodyAI.classList.add('hidden');
+    } else {
+      tabAI.classList.add('active');
+      tabFree.classList.remove('active');
+      bodyAI.classList.remove('hidden');
+      bodyFree.classList.add('hidden');
+    }
+  }
+
+  tabFree.addEventListener('click', () => switchMode('free'));
+  tabAI.addEventListener('click', () => switchMode('ai'));
+
+  // --- 스타일 옵션 선택 (단일 선택) ---
+  document.querySelectorAll('#style-options .option-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('#style-options .option-chip').forEach(c => c.classList.remove('selected'));
+      chip.classList.add('selected');
+      window.__AI_STYLE__ = chip.dataset.style;
+    });
+  });
+
+  // --- 강도 옵션 선택 (단일 선택) ---
+  document.querySelectorAll('#intensity-options .option-chip').forEach(chip => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('#intensity-options .option-chip').forEach(c => c.classList.remove('selected'));
+      chip.classList.add('selected');
+      window.__AI_INTENSITY__ = chip.dataset.intensity;
+    });
+  });
+
+  // 초기값 (기본 선택된 칩과 동기화 — HTML의 selected 클래스 기준)
+  window.__AI_STYLE__ = document.querySelector('#style-options .option-chip.selected')?.dataset.style || 'balanced';
+  window.__AI_INTENSITY__ = document.querySelector('#intensity-options .option-chip.selected')?.dataset.intensity || 'normal';
+
+  // --- 출발지 설정 버튼: 클릭 모드 토글 (옵션 A) ---
+  const btnOrigin = document.getElementById('btn-set-origin');
+  const originLabel = document.getElementById('origin-label');
+  let pickingOrigin = false;
+  window.__AI_ORIGIN__ = null; // {lat, lng}
+
+  btnOrigin.addEventListener('click', () => {
+    pickingOrigin = !pickingOrigin;
+    const mapEl = document.getElementById('map');
+    if (pickingOrigin) {
+      btnOrigin.classList.add('picking');
+      mapEl.classList.add('picking-origin');
+      originLabel.textContent = '지도를 클릭하세요...';
+    } else {
+      btnOrigin.classList.remove('picking');
+      mapEl.classList.remove('picking-origin');
+      originLabel.textContent = window.__AI_ORIGIN__
+        ? `출발지 설정됨 (${window.__AI_ORIGIN__.lat.toFixed(4)}, ${window.__AI_ORIGIN__.lng.toFixed(4)})`
+        : '지도에서 출발지 찍기';
+    }
+  });
+
+  // 지도 클릭 이벤트 — 출발지 선택 모드일 때만 반응
+  // 지도가 비동기로 늦게 준비될 수 있어(구글 지도 스크립트 로드 대기) 즉시 등록 대신
+  // mapReadyPromise가 resolve된 뒤에 등록 — 이전엔 typeof 가드가 항상 false라 리스너가 아예 등록 안 됐음
+  mapReadyPromise.then((map) => {
+    map.addListener('click', (e) => {
+      if (activeInfoWindow) { activeInfoWindow.close(); activeInfoWindow = null; }
+      if (!pickingOrigin) return;
+      window.__AI_ORIGIN__ = { lat: e.latLng.lat(), lng: e.latLng.lng() };
+      pickingOrigin = false;
+      btnOrigin.classList.remove('picking');
+      btnOrigin.classList.add('origin-set');
+      document.getElementById('map').classList.remove('picking-origin');
+      originLabel.textContent = `📍 출발지 설정됨 (${e.latLng.lat().toFixed(4)}, ${e.latLng.lng().toFixed(4)})`;
+
+      // 출발지 시각 표시 (임시 마커)
+      if (window.__ORIGIN_MARKER__) {
+        window.__ORIGIN_MARKER__.map = null;
+      }
+      const originContent = document.createElement('div');
+      // bindTooltip 대응 — 완벽한 상시 툴팁 대응은 없어 title 속성(hover 시 브라우저 기본 툴팁)으로 단순화
+      originContent.title = '출발지';
+      originContent.style.cssText = 'width:16px;height:16px;border-radius:50%;background:rgba(76,175,80,0.6);border:2px solid #4caf50;transform:translate(-50%,-50%);';
+      window.__ORIGIN_MARKER__ = new google.maps.marker.AdvancedMarkerElement({
+        position: { lat: e.latLng.lat(), lng: e.latLng.lng() },
+        content: originContent,
+        map,
+      });
+    });
+  });
+
+  // --- 동선 생성 버튼: AI 추천 알고리즘 실행 ---
+  const btnGenerate = document.getElementById('btn-generate-route');
+  btnGenerate.addEventListener('click', () => {
+    if (!window.__AI_ORIGIN__) {
+      alert('먼저 출발지를 지도에서 찍어주세요.');
+      return;
+    }
+    if (!window.__ALL_PINS__ || window.__ALL_PINS__.length === 0) {
+      alert('핀 데이터가 없습니다.');
+      return;
+    }
+    const result = AIRecommender.generate({
+      origin: window.__AI_ORIGIN__,
+      anchors: RouteManager.getRoute(),   // 자유담기 핀 = 고정 앵커
+      style: window.__AI_STYLE__ || 'balanced',
+      intensity: window.__AI_INTENSITY__ || 'normal',
+      pins: window.__ALL_PINS__,
+    });
+
+    if (result.length === 0) {
+      alert('조건에 맞는 동선을 만들지 못했습니다. 출발지를 다른 곳으로 시도해보세요.');
+      return;
+    }
+
+    // 자유담기(앵커)는 유지하고, AI가 채운 부족분만 앵커 순서에 맞춰 삽입 (clear 안 함)
+    result.forEach((pin, i) => {
+      if (!RouteManager.has(pin.id)) RouteManager.addAt(i, pin);
+    });
+  });
+
+  // --- 초기화 버튼: 실제 로직은 3단계 RouteManager.clear()로 아래(파일 하단)에서 연결됨 ---
+  // (2단계 alert 스텁은 3단계 작업 시 제거됨 — 2026-07-02 중복 리스너 버그 수정)
+})();
+
+// ===== 3단계: 자유 담기 모드 — 동선 리스트 상태 관리 =====
+// 저장 방식: 메모리만 (localStorage 제외, 2026-07-02 확정). 새로고침 시 초기화됨.
+const RouteManager = (function () {
+  let route = []; // [{id, name, region, category}, ...] 순서 있는 배열
+
+  const listEl = document.getElementById('route-list');
+  const emptyEl = document.getElementById('route-empty');
+  const summaryEl = document.getElementById('route-summary');
+  const countEl = document.getElementById('route-count');
+  const distanceEl = document.getElementById('route-distance');
+  const drawBtn = document.getElementById('btn-draw-route');
+
+  // 지도에 그려진 동선 폴리라인 + 번호 마커 (있으면 갱신 시 지우고 다시 그림)
+  let routeLine = null;
+  let routeNumberMarkers = [];
+
+  // pins 배열에서 id로 좌표 찾기용 (haversine 계산에 필요)
+  // pins는 이 스코프 밖(스냅샷 fetch 콜백)에서 정의되므로, window에 노출해 참조
+  function findPinById(id) {
+    if (!window.__ALL_PINS__) return null;
+    return window.__ALL_PINS__.find(p => p.id === id) || null;
+  }
+
+  function clearRouteLine() {
+    if (routeLine) {
+      routeLine.setMap(null);
+      routeLine = null;
+    }
+    routeNumberMarkers.forEach(m => { m.map = null; });
+    routeNumberMarkers = [];
+  }
+
+  function drawRouteOnMap() {
+    clearRouteLine();
+    if (route.length === 0) return;
+
+    const latlngs = [];
+    route.forEach((item, idx) => {
+      const pin = findPinById(item.id);
+      if (!pin) return; // 정직: 좌표 못 찾으면 조용히 건너뜀 (findPinById가 null 반환 시)
+      latlngs.push({ lat: pin.lat, lng: pin.lng });
+
+      // 순번 마커 (작은 원 + 숫자 라벨)
+      const numContent = document.createElement('div');
+      numContent.style.transform = 'translate(-50%, -50%)';
+      numContent.innerHTML = `<div style="
+        width:26px;height:26px;border-radius:50%;
+        background:var(--accent-landmark);color:#fff;font-size:11px;font-weight:700;
+        display:flex;align-items:center;justify-content:center;
+        border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,0.4);
+      ">${idx + 1}</div>`;
+      const numMarker = new google.maps.marker.AdvancedMarkerElement({
+        position: { lat: pin.lat, lng: pin.lng },
+        content: numContent,
+        map,
+        zIndex: 1000,
+      });
+
+      // 번호 클릭 시 장소 요약 팝업 (기존 핀 팝업과 동일 스타일 재사용)
+      // 순서 재배치·재생성 시에도 매번 새로 바인딩되므로 최신 순번이 항상 유지됨
+      const routeTier = getTier((pin.sources || []).length);
+      const routeTierLabel = getTierLabel(routeTier);
+      const routeCategory = pin.category || '기타';
+      const routeDescription = pin.description || '';
+      const routeSourceLinks = (pin.sources || []).map(s => {
+        const bloggerName = (s.blogger_id || '').replace('naver:', '');
+        return `<a class="popup-source-link" href="${s.source_link}" target="_blank">${bloggerName}</a>`;
+      }).join('');
+
+      const numInfoWindow = new google.maps.InfoWindow({
+        content: `
+        <div class="popup-header">
+          <div class="popup-header-badges">
+            <span class="popup-tier ${routeTier}">${routeTierLabel}</span>
+            <span class="popup-category">${routeCategory}</span>
+          </div>
+          ${pin.photoUrl ? `<img class="popup-thumb" src="${pin.photoUrl}" alt="" onerror="this.style.display='none'">` : ''}
+        </div>
+        <div class="popup-name">${idx + 1}번째 · ${pin.name}</div>
+        ${routeDescription ? `<div class="popup-description">${routeDescription}</div>` : ''}
+        <div class="popup-recommend">블로거 <b>${(pin.sources || []).length}명</b> 추천</div>
+        <div class="popup-sources">${routeSourceLinks}</div>
+      `,
+        maxWidth: 300,
+      });
+      numMarker.addListener('click', () => {
+        if (activeInfoWindow) activeInfoWindow.close();
+        numInfoWindow.open({ map, anchor: numMarker });
+        activeInfoWindow = numInfoWindow;
+      });
+
+      routeNumberMarkers.push(numMarker);
+    });
+
+    if (latlngs.length >= 2) {
+      routeLine = new google.maps.Polyline({
+        path: latlngs,
+        strokeColor: '#2563eb',
+        strokeOpacity: 0,
+        // Google Polyline엔 dashArray가 없어 공식 문서의 반복 아이콘 패턴으로 점선 근사 —
+        // 정확한 간격·두께는 실제 브라우저 확인 필요
+        icons: [{
+          icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.8, strokeColor: '#2563eb', scale: 3 },
+          offset: '0',
+          repeat: '12px',
+        }],
+        map,
+      });
+      const bounds = new google.maps.LatLngBounds();
+      latlngs.forEach(p => bounds.extend(p));
+      map.fitBounds(bounds, { top: 60, right: 60, bottom: 60, left: 60 });
+    } else if (latlngs.length === 1) {
+      // 핀 1개면 선은 못 그리지만 그 위치로 이동은 해줌
+      map.setCenter(latlngs[0]);
+      map.setZoom(15);
+    }
+  }
+
+  // haversine 거리(km) — map_template.html에 이미 있을 수 있으나 없으면 여기서 정의
+  function haversineKm(lat1, lng1, lat2, lng2) {
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLng = (lng2 - lng1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) ** 2 +
+              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+              Math.sin(dLng / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function computeTotalDistance() {
+    if (route.length < 2) return 0;
+    let total = 0;
+    for (let i = 0; i < route.length - 1; i++) {
+      const a = findPinById(route[i].id);
+      const b = findPinById(route[i + 1].id);
+      if (a && b) total += haversineKm(a.lat, a.lng, b.lat, b.lng);
+    }
+    return total;
+  }
+
+  function render() {
+    if (route.length === 0) {
+      listEl.innerHTML = '';
+      listEl.appendChild(emptyEl);
+      emptyEl.style.display = '';
+      summaryEl.style.display = 'none';
+      drawBtn.disabled = true;
+      clearRouteLine(); // 리스트 비면 지도 위 동선도 함께 지움
+      return;
+    }
+
+    emptyEl.style.display = 'none';
+    summaryEl.style.display = '';
+
+    listEl.innerHTML = route.map((item, idx) => `
+      <div class="route-card" draggable="true" data-idx="${idx}">
+        <div class="route-card-drag-handle" title="드래그로 순서 변경">⠿</div>
+        <div class="route-card-num">${idx + 1}</div>
+        <div class="route-card-info">
+          <div class="route-card-name">${item.name}</div>
+          <div class="route-card-meta">${item.region || '상하이'}${item.category ? ' · ' + item.category : ''}</div>
+        </div>
+        <div class="route-card-actions">
+          ${(() => { const p = findPinById(item.id); return p ? `<a class="route-card-gmaps" draggable="false" href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}" target="_blank" rel="noopener" title="Google Maps에서 열기">📍</a>` : ''; })()}
+          <button class="route-card-btn" data-action="up" data-idx="${idx}" ${idx === 0 ? 'disabled style="opacity:.2;cursor:default"' : ''}>▲</button>
+          <button class="route-card-btn" data-action="down" data-idx="${idx}" ${idx === route.length - 1 ? 'disabled style="opacity:.2;cursor:default"' : ''}>▼</button>
+        </div>
+        <button class="route-card-remove" data-action="remove" data-idx="${idx}">×</button>
+      </div>
+    `).join('');
+
+    countEl.textContent = route.length;
+    const dist = computeTotalDistance();
+    distanceEl.textContent = dist > 0 ? `약 ${dist.toFixed(1)}km (직선거리)` : '-';
+    drawBtn.disabled = false;
+
+    // 카드 내 버튼 이벤트 연결 (매 렌더마다 재연결)
+    listEl.querySelectorAll('[data-action]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        const action = btn.dataset.action;
+        const idx = parseInt(btn.dataset.idx, 10);
+        if (action === 'up') moveUp(idx);
+        else if (action === 'down') moveDown(idx);
+        else if (action === 'remove') removeAt(idx);
+      });
+    });
+
+    // 드래그 앤 드롭으로 순서 변경 (데스크톱 마우스 기준. 모바일은 ▲▼ 버튼 사용)
+    let dragSrcIdx = null;
+    listEl.querySelectorAll('.route-card').forEach(card => {
+      card.addEventListener('dragstart', (e) => {
+        dragSrcIdx = parseInt(card.dataset.idx, 10);
+        card.classList.add('dragging');
+        e.dataTransfer.effectAllowed = 'move';
+        // Firefox는 setData 호출 안 하면 드래그가 시작 안 되는 경우가 있어 명시적으로 세팅
+        e.dataTransfer.setData('text/plain', String(dragSrcIdx));
+      });
+
+      card.addEventListener('dragover', (e) => {
+        e.preventDefault(); // drop 허용
+        e.dataTransfer.dropEffect = 'move';
+        if (parseInt(card.dataset.idx, 10) !== dragSrcIdx) {
+          card.classList.add('drag-over');
+        }
+      });
+
+      card.addEventListener('dragleave', () => {
+        card.classList.remove('drag-over');
+      });
+
+      card.addEventListener('drop', (e) => {
+        e.preventDefault();
+        const targetIdx = parseInt(card.dataset.idx, 10);
+        card.classList.remove('drag-over');
+        if (dragSrcIdx !== null && targetIdx !== dragSrcIdx) {
+          reorderTo(dragSrcIdx, targetIdx);
+        }
+        dragSrcIdx = null;
+      });
+
+      card.addEventListener('dragend', () => {
+        // drop이 카드 밖(리스트 여백 등)에서 끝나도 시각 상태 정리
+        listEl.querySelectorAll('.route-card').forEach(c => {
+          c.classList.remove('dragging', 'drag-over');
+        });
+        dragSrcIdx = null;
+      });
+    });
+
+    // 팝업이 열려있는 핀의 "추가" 버튼 상태도 갱신
+    syncPopupButtons();
+
+    // 이미 동선을 그린 상태였다면(routeLine 존재), 변경사항 자동 반영
+    if (routeLine || routeNumberMarkers.length > 0) {
+      drawRouteOnMap();
+    }
+  }
+
+  function add(pin) {
+    if (!pin.id) return false; // id 없는 핀은 못 담음 (정직: 조용히 무시하지 않고 false 반환)
+    if (route.some(r => r.id === pin.id)) return false; // 중복 방지
+    route.push({
+      id: pin.id,
+      name: pin.name || pin._pinName || '',
+      region: pin.region || pin._pinRegion || '',
+      category: pin.category || pin._category || '',
+    });
+    render();
+    return true;
+  }
+
+  function removeAt(idx) {
+    route.splice(idx, 1);
+    render();
+  }
+
+  function moveUp(idx) {
+    if (idx <= 0) return;
+    [route[idx - 1], route[idx]] = [route[idx], route[idx - 1]];
+    render();
+  }
+
+  function moveDown(idx) {
+    if (idx >= route.length - 1) return;
+    [route[idx], route[idx + 1]] = [route[idx + 1], route[idx]];
+    render();
+  }
+
+  // 드래그 앤 드롭용: fromIdx 항목을 toIdx 위치로 이동 (배열 재삽입)
+  function reorderTo(fromIdx, toIdx) {
+    if (fromIdx === toIdx) return;
+    if (fromIdx < 0 || fromIdx >= route.length) return;
+    if (toIdx < 0 || toIdx >= route.length) return;
+    const [moved] = route.splice(fromIdx, 1);
+    route.splice(toIdx, 0, moved);
+    render();
+  }
+
+  // 지정 위치(index)에 삽입 — AI 앵커 모드에서 앵커 옆 끼워넣기용 (reorderTo와 동형 splice)
+  function addAt(index, pin) {
+    if (!pin.id) return false;
+    if (route.some(r => r.id === pin.id)) return false; // 중복 방지
+    const i = Math.max(0, Math.min(index, route.length)); // 범위 클램프
+    route.splice(i, 0, {
+      id: pin.id,
+      name: pin.name || pin._pinName || '',
+      region: pin.region || pin._pinRegion || '',
+      category: pin.category || pin._category || '',
+    });
+    render();
+    return true;
+  }
+
+  function clear() {
+    route = [];
+    render();
+  }
+
+  function has(id) {
+    return route.some(r => r.id === id);
+  }
+
+  function syncPopupButtons() {
+    // 현재 열려있는 팝업의 추가 버튼 상태를 route 상태와 동기화
+    document.querySelectorAll('.popup-add-btn').forEach(btn => {
+      const id = btn.dataset.pinId;
+      if (has(id)) {
+        btn.classList.add('added');
+        btn.textContent = '✓ 담김';
+      } else {
+        btn.classList.remove('added');
+        btn.textContent = '+ 내 동선에 추가';
+      }
+    });
+  }
+
+  render(); // 초기 빈 상태 렌더
+
+  return { add, addAt, removeAt, moveUp, moveDown, clear, has, getRoute: () => route.slice(), drawRouteOnMap, clearRouteLine };
+})();
+
+// 초기화 버튼 실제 연결 (2단계 alert 스텁 대체)
+document.getElementById('btn-clear-route').addEventListener('click', () => {
+  RouteManager.clear();
+});
+
+// "지도에 동선 그리기" 버튼 실제 연결 (반려 사유 수정 — 이전엔 이벤트 리스너 자체가 없었음)
+document.getElementById('btn-draw-route').addEventListener('click', () => {
+  RouteManager.drawRouteOnMap();
+});
+
+// "KML로 내보내기" — 담긴 동선을 KML 파일로 다운로드 (로그인 불필요, 클라이언트 생성)
+document.getElementById('btn-export-kml').addEventListener('click', () => {
+  const route = RouteManager.getRoute();
+  if (!route.length) { alert('먼저 장소를 담아주세요.'); return; }
+  const xmlEsc = (s) => String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const city = (document.title || '').split(' ')[0] || '';
+  const placemarks = route.map((item) => {
+    const p = (window.__ALL_PINS__ || []).find((x) => x.id === item.id);
+    if (!p) return '';
+    // ★KML 좌표는 경도,위도,고도 (lng,lat,0) 순서 — 위도,경도 아님
+    return `  <Placemark>
+    <name>${xmlEsc(p.name)}</name>
+    <description>${xmlEsc(p.description || '')}</description>
+    <Point><coordinates>${p.lng},${p.lat},0</coordinates></Point>
+  </Placemark>`;
+  }).filter(Boolean).join('\n');
+  const kml = `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+<Document>
+  <name>내 ${xmlEsc(city)} 동선</name>
+${placemarks}
+</Document>
+</kml>`;
+  const blob = new Blob([kml], { type: 'application/vnd.google-earth.kml+xml' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `내 ${city} 동선.kml`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+});
+
+// 팝업 "+ 내 동선에 추가" 버튼 클릭 위임 처리
+// (InfoWindow 콘텐츠도 열릴 때 동적으로 DOM에 붙으므로 document 레벨 위임 필요)
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('.popup-add-btn');
+  if (!btn) return;
+  if (btn.classList.contains('added')) return; // 이미 담긴 건 무시
+
+  const pinId = btn.dataset.pinId;
+  if (!pinId) {
+    console.warn('핀 id 없음 — 담기 불가');
+    return;
+  }
+  const pin = window.__ALL_PINS__ ? window.__ALL_PINS__.find(p => p.id === pinId) : null;
+  if (!pin) {
+    console.warn('핀 데이터 못 찾음:', pinId);
+    return;
+  }
+  const ok = RouteManager.add(pin);
+  if (ok) {
+    btn.classList.add('added');
+    btn.textContent = '✓ 담김';
+  }
+});
+
+// ===== 4단계: AI 추천 알고리즘 (6단계 파이프라인) =====
+const AIRecommender = (function () {
+  const TIER_WEIGHT = { landmark: 3, popular: 2, individual: 1 };
+
+  // 스타일별 카테고리 가중치
+  const STYLE_WEIGHTS = {
+    balanced: { 맛집: 1.0, 카페: 1.0, 명소: 1.0, 쇼핑: 1.0, 숙소: 1.0, 기타: 1.0 },
+    food:     { 맛집: 2.0, 카페: 1.3, 명소: 0.5, 쇼핑: 0.5, 숙소: 0.5, 기타: 0.5 },
+    landmark: { 맛집: 0.6, 카페: 0.6, 명소: 2.0, 쇼핑: 0.6, 숙소: 0.6, 기타: 0.6 },
+    cafe:     { 맛집: 1.0, 카페: 2.0, 명소: 0.5, 쇼핑: 0.5, 숙소: 0.5, 기타: 0.5 },
+  };
+
+  // 강도별 목표 핀 수
+  const INTENSITY_TARGET = { light: 5, normal: 7, hard: 11 };
+
+  function haversineKm(lat1, lng1, lat2, lng2) {
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLng = (lng2 - lng1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) ** 2 +
+              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+              Math.sin(dLng / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  // ① 스코어링
+  function scorePin(pin, style) {
+    const tier = getTier((pin.sources || []).length);
+    const cat = pin.category || '기타';
+    const tierW = TIER_WEIGHT[tier] || 1;
+    const styleW = (STYLE_WEIGHTS[style] || STYLE_WEIGHTS.balanced)[cat] ?? 1.0;
+    return tierW * styleW;
+  }
+
+  // ② 지역 클러스터링 (region 필드 기준 그룹화)
+  function clusterByRegion(pins) {
+    const clusters = {};
+    pins.forEach(p => {
+      const region = p.region || '상하이';
+      if (!clusters[region]) clusters[region] = [];
+      clusters[region].push(p);
+    });
+    return clusters;
+  }
+
+  // ③ 앵커 선정: 출발지에서 가장 가까운 region의 최고점 핀
+  function pickAnchor(origin, clusters, scored) {
+    let bestRegion = null;
+    let bestDist = Infinity;
+    for (const region in clusters) {
+      // region 대표 좌표 = 그 region 핀들의 중심점(간단 평균)
+      const pts = clusters[region];
+      const avgLat = pts.reduce((s, p) => s + p.lat, 0) / pts.length;
+      const avgLng = pts.reduce((s, p) => s + p.lng, 0) / pts.length;
+      const d = haversineKm(origin.lat, origin.lng, avgLat, avgLng);
+      if (d < bestDist) {
+        bestDist = d;
+        bestRegion = region;
+      }
+    }
+    if (!bestRegion) return null;
+    // 해당 region 내 최고 점수 핀
+    const candidates = clusters[bestRegion].slice().sort((a, b) => scored[b.id] - scored[a.id]);
+    return candidates[0] || null;
+  }
+
+  // ④ 경로 구성: 순수 거리 기준 최근접 이웃(nearest-neighbor) 휴리스틱
+  // (후보 풀은 여전히 점수 상위로 pre-filter하되, 그 안에서 방문 순서는
+  //  현재 위치에서 가장 가까운 핀 우선 — 2026-07-11 점수 편향 score/(d+ε)에서 전환)
+  function buildRoute(origin, allPins, scored, anchor, targetCount, visited = new Set()) {
+    const route = [];
+    let current = { lat: origin.lat, lng: origin.lng };
+
+    if (anchor) {
+      route.push(anchor);
+      visited.add(anchor.id);
+      current = anchor;
+    }
+
+    // 점수 상위 후보 풀 (전체의 상위권, 너무 낮은 점수는 애초에 제외)
+    const scoredList = allPins
+      .filter(p => !visited.has(p.id))
+      .map(p => ({ pin: p, score: scored[p.id] }))
+      .sort((a, b) => b.score - a.score);
+    const poolSize = Math.max(targetCount * 3, 15);
+    const pool = scoredList.slice(0, poolSize).map(x => x.pin);
+
+    while (route.length < targetCount && pool.length > 0) {
+      // 순수 거리 우선: 현재 위치에서 가장 가까운(d 최소) 미방문 핀 선택
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      pool.forEach((p, idx) => {
+        if (visited.has(p.id)) return;
+        const d = haversineKm(current.lat, current.lng, p.lat, p.lng);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = idx;
+        }
+      });
+      if (bestIdx === -1) break;
+      const next = pool[bestIdx];
+      route.push(next);
+      visited.add(next.id);
+      current = next;
+      pool.splice(bestIdx, 1);
+    }
+
+    return { route, visited };
+  }
+
+  // ④-B 앵커 근처 채우기: 각 앵커 반경 R(km) 내 미방문 후보를 가까운 순으로 앵커 옆에 삽입
+  //      (순수 거리 정렬. 부족분 remaining은 호출부에서 최근접 이웃 폴백으로 처리)
+  function fillAroundAnchors(anchorFull, allPins, visited, scored, fillCount, R) {
+    const result = [];
+    let remaining = fillCount;
+    const perAnchor = anchorFull.length ? Math.ceil(fillCount / anchorFull.length) : 0;
+    for (const anchor of anchorFull) {
+      result.push(anchor);
+      if (remaining <= 0) continue;
+      const near = allPins
+        .filter(p => !visited.has(p.id))
+        .map(p => ({ pin: p, dist: haversineKm(anchor.lat, anchor.lng, p.lat, p.lng) }))
+        .filter(x => x.dist <= R)
+        .sort((a, b) => a.dist - b.dist);
+      const take = Math.min(perAnchor, remaining, near.length);
+      for (let k = 0; k < take; k++) {
+        result.push(near[k].pin);
+        visited.add(near[k].pin.id);
+        remaining--;
+      }
+    }
+    return { result, remaining };
+  }
+
+  // ⑤ 시간대 슬롯: 명소/쇼핑 2~3개 연속 시 맛집·카페 삽입
+  function insertMealCafe(route, allPins, visited, scored) {
+    const FOOD_CATS = new Set(['맛집', '카페']);
+    const result = [];
+    let sinceLastFood = 0;
+
+    for (let i = 0; i < route.length; i++) {
+      const pin = route[i];
+      const cat = pin.category || '기타';
+      result.push(pin);
+
+      if (FOOD_CATS.has(cat)) {
+        sinceLastFood = 0;
+        continue;
+      }
+      sinceLastFood++;
+
+      // 명소/쇼핑이 2개 연속되면 근처 맛집·카페 탐색해서 삽입
+      if (sinceLastFood >= 2 && i < route.length - 1) {
+        const nearFood = allPins
+          .filter(p => !visited.has(p.id) && FOOD_CATS.has(p.category))
+          .map(p => ({ pin: p, dist: haversineKm(pin.lat, pin.lng, p.lat, p.lng) }))
+          .filter(x => x.dist <= 0.5) // 500m 이내
+          .sort((a, b) => a.dist - b.dist);
+
+        if (nearFood.length > 0) {
+          const chosen = nearFood[0].pin;
+          result.push(chosen);
+          visited.add(chosen.id);
+          sinceLastFood = 0;
+        }
+      }
+    }
+    return result;
+  }
+
+  // ⑥ 길목 보너스: 경로 구간(300m 반경) 안의 individual 등급 핀 추가
+  function addWaysideBonus(route, allPins, visited, targetCount, scored) {
+    if (route.length >= targetCount) return route; // 여유 없으면 스킵
+    const result = route.slice();
+
+    for (let i = 0; i < route.length - 1 && result.length < targetCount; i++) {
+      const a = route[i], b = route[i + 1];
+      const nearby = allPins
+        .filter(p => {
+          if (visited.has(p.id)) return false;
+          const tier = getTier((p.sources || []).length);
+          return tier === 'individual';
+        })
+        .map(p => {
+          // 구간 중점과의 거리로 근사 (선분 최근접점 계산은 과함, 중점 근사로 충분)
+          const midLat = (a.lat + b.lat) / 2;
+          const midLng = (a.lng + b.lng) / 2;
+          return { pin: p, dist: haversineKm(midLat, midLng, p.lat, p.lng) };
+        })
+        .filter(x => x.dist <= 0.3) // 300m 반경
+        .sort((x, y) => (scored[y.pin.id] || 0) - (scored[x.pin.id] || 0));
+
+      if (nearby.length > 0) {
+        const bonus = nearby[0].pin;
+        result.splice(i + 1, 0, bonus);
+        visited.add(bonus.id);
+        i++; // 삽입한 만큼 인덱스 보정
+      }
+    }
+    return result;
+  }
+
+  function generate({ origin, anchors, style, intensity, pins }) {
+    if (!pins || pins.length === 0) return [];
+
+    const targetCount = INTENSITY_TARGET[intensity] || INTENSITY_TARGET.normal;
+
+    // ① 스코어링
+    const scored = {};
+    pins.forEach(p => { scored[p.id] = scorePin(p, style); });
+
+    const anchorList = anchors || [];
+
+    // 자유담기 0개 → 기존 방식 그대로 (회귀 안전: 클러스터링 + pickAnchor 시작점 + 최근접 이웃)
+    if (anchorList.length === 0) {
+      const clusters = clusterByRegion(pins);
+      const anchor = pickAnchor(origin, clusters, scored);
+      if (!anchor) return [];
+      const { route: rawRoute, visited } = buildRoute(origin, pins, scored, anchor, targetCount);
+      const withMeals = insertMealCafe(rawRoute, pins, visited, scored);
+      return addWaysideBonus(withMeals, pins, visited, targetCount + 2, scored);
+    }
+
+    // 자유담기 ≥1 → 앵커 모드: 담긴 핀 고정, 부족분만 앵커 근처에서 채움
+    const anchorFull = anchorList.map(a => pins.find(p => p.id === a.id)).filter(Boolean);
+    const visited = new Set(anchorFull.map(p => p.id));
+    const fillCount = Math.max(0, targetCount - anchorFull.length);
+    if (fillCount === 0) return anchorFull; // 이미 목표 이상 → 추가 없음
+
+    // ④-B 앵커 근처 우선 채움 (순수 거리, 반경 1km)
+    const { result: filled, remaining } = fillAroundAnchors(anchorFull, pins, visited, scored, fillCount, 1.0);
+    let result = filled;
+
+    // 앵커 근처 후보 부족분 → 최근접 이웃 폴백 (마지막 앵커에서 이어감, visited 시드 상태)
+    if (remaining > 0) {
+      const start = anchorFull[anchorFull.length - 1] || origin;
+      const { route: tail } = buildRoute(start, pins, scored, null, remaining, visited);
+      result = result.concat(tail);
+    }
+
+    // ⑤ 맛집·카페 삽입 + ⑥ 길목 보너스 (앵커 모드에서도 유지, 순서 보존)
+    const withMeals = insertMealCafe(result, pins, visited, scored);
+    return addWaysideBonus(withMeals, pins, visited, targetCount + 2, scored);
+  }
+
+  return { generate };
+})();
+
+// ===== 2026-07-05: 로그인 + 동선 저장/불러오기 (Phase 1, JT 봉투 파이프라인과 완전 분리된 트랙) =====
+function setupSync() {
+  const FB = window.__FB__;
+  if (!FB) {
+    console.warn('Firebase 미초기화 - firebaseConfig를 확인하세요.');
+    return;
+  }
+
+  const btnLogin = document.getElementById('btn-google-login');
+  const btnLogout = document.getElementById('btn-google-logout');
+  const authUserEl = document.getElementById('auth-user');
+  const authUserName = document.getElementById('auth-user-name');
+  const syncSection = document.getElementById('sync-section');
+  const syncHint = document.getElementById('sync-hint');
+  const btnSave = document.getElementById('btn-save-route');
+  const savedListEl = document.getElementById('saved-routes-list');
+
+  let currentUser = null;
+
+  btnLogin.addEventListener('click', async () => {
+    try {
+      await FB.signInWithPopup();
+    } catch (e) {
+      console.error('로그인 실패:', e);
+      alert('로그인에 실패했습니다: ' + e.message);
+    }
+  });
+
+  btnLogout.addEventListener('click', async () => {
+    await FB.signOut();
+  });
+
+  FB.onAuthStateChanged((user) => {
+    currentUser = user;
+    if (user) {
+      btnLogin.classList.add('hidden');
+      authUserEl.classList.remove('hidden');
+      authUserName.textContent = user.displayName || user.email || '로그인됨';
+      syncSection.classList.remove('hidden');
+      syncHint.classList.add('hidden');
+      loadSavedRoutes();
+    } else {
+      btnLogin.classList.remove('hidden');
+      authUserEl.classList.add('hidden');
+      syncSection.classList.add('hidden');
+      syncHint.classList.remove('hidden');
+      savedListEl.innerHTML = '<div class="saved-routes-empty">저장된 동선이 없습니다</div>';
+    }
+  });
+
+  // 리스트에 항목이 있어야 저장 버튼 활성화 (RouteManager render()가 route 상태를 바꿀 때마다 확인)
+  function refreshSaveButtonState() {
+    const route = RouteManager.getRoute();
+    btnSave.disabled = !currentUser || route.length === 0;
+  }
+  // route-list DOM 변화를 감지해서 저장 버튼 상태 갱신 (RouteManager 내부 상태에 직접 훅 없이 폴링 대신 MutationObserver 사용)
+  new MutationObserver(refreshSaveButtonState).observe(
+    document.getElementById('route-list'), { childList: true, subtree: true }
+  );
+
+  btnSave.addEventListener('click', async () => {
+    if (!currentUser) return;
+    const route = RouteManager.getRoute();
+    if (route.length === 0) return;
+
+    const name = prompt('이 동선의 이름을 입력하세요', `상하이 동선 (${route.length}곳)`);
+    if (!name) return; // 취소 시 저장 안 함
+
+    btnSave.disabled = true;
+    btnSave.textContent = '저장 중...';
+    try {
+      const routeId = 'route_' + Date.now();
+      const ref = FB.doc(FB.collection(FB.db, 'users', currentUser.uid, 'routes'), routeId);
+      await FB.setDoc(ref, {
+        name,
+        city: 'osaka', // 2026-07-05 시점 단일 도시. 도시선택 UI 붙으면 동적으로 교체 예정.
+        pins: route, // {id, name, region, category}
+        createdAt: FB.serverTimestamp(),
+      });
+      await loadSavedRoutes();
+    } catch (e) {
+      console.error('저장 실패:', e);
+      alert('저장에 실패했습니다: ' + e.message);
+    } finally {
+      btnSave.textContent = '내 동선 저장';
+      refreshSaveButtonState();
+    }
+  });
+
+  async function loadSavedRoutes() {
+    if (!currentUser) return;
+    savedListEl.innerHTML = '<div class="saved-routes-empty">불러오는 중...</div>';
+    try {
+      const snap = await FB.getDocs(FB.collection(FB.db, 'users', currentUser.uid, 'routes'));
+      if (snap.empty) {
+        savedListEl.innerHTML = '<div class="saved-routes-empty">저장된 동선이 없습니다</div>';
+        return;
+      }
+      const docs = [];
+      snap.forEach(d => docs.push({ id: d.id, ...d.data() }));
+      // 최신순 정렬 (createdAt이 서버 타임스탬프라 클라이언트 캐시 중엔 null일 수 있음 - 방어)
+      docs.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+
+      savedListEl.innerHTML = docs.map(d => `
+        <div class="saved-route-card" data-id="${d.id}">
+          <div class="saved-route-info">
+            <div class="saved-route-name">${d.name}</div>
+            <div class="saved-route-meta">${(d.pins || []).length}곳 · ${d.city || '상하이'}</div>
+          </div>
+          <button class="saved-route-delete" data-id="${d.id}" title="삭제">×</button>
+        </div>
+      `).join('');
+
+      savedListEl.querySelectorAll('.saved-route-card').forEach(card => {
+        card.addEventListener('click', (e) => {
+          if (e.target.classList.contains('saved-route-delete')) return;
+          const doc_ = docs.find(x => x.id === card.dataset.id);
+          if (doc_) loadRouteIntoUI(doc_);
+        });
+      });
+      savedListEl.querySelectorAll('.saved-route-delete').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (!confirm('이 동선을 삭제할까요?')) return;
+          await FB.deleteDoc(FB.doc(FB.collection(FB.db, 'users', currentUser.uid, 'routes'), btn.dataset.id));
+          await loadSavedRoutes();
+        });
+      });
+    } catch (e) {
+      console.error('불러오기 실패:', e);
+      savedListEl.innerHTML = '<div class="saved-routes-empty">불러오기 실패</div>';
+    }
+  }
+
+  function loadRouteIntoUI(savedDoc) {
+    RouteManager.clear();
+    (savedDoc.pins || []).forEach(p => {
+      const fullPin = window.__ALL_PINS__ ? window.__ALL_PINS__.find(x => x.id === p.id) : null;
+      // 저장된 핀이 현재 pins.json에 없을 수도 있음(핀 갱신으로 사라진 경우) - 있으면 원본으로, 없으면 저장된 최소정보로
+      RouteManager.add(fullPin || p);
+    });
+  }
+}
+
+// Firebase 모듈이 이미 로드됐으면 즉시 실행, 아직이면 로드 완료 이벤트를 기다림
+if (window.__FB__) {
+  setupSync();
+} else {
+  window.addEventListener('firebase-ready', setupSync, { once: true });
+}
+</script>
+</body>
+</html>
